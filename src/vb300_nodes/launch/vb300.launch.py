@@ -25,22 +25,15 @@ def generate_launch_description():
         ins_port_arg,
         ins_baud_arg,
 
-        # ==== 第0步: 初始化 CAN (sudo ip link set can0 ...) ====
-        # EAORA10 厂商镜像开机自动 UP can0/can1, 必须先 down 才能改波特率
+        # ==== 第0步: 初始化 CAN ====
+        # EAORA10 厂商镜像开机自动 UP can0/can1, 必须先 down 才能改波特率;
+        # 三步串成一条命令执行, 避免多个 ExecuteProcess 并发竞争
         ExecuteProcess(
-            cmd=['sudo', 'ip', 'link', 'set', 'can0', 'down'],
-            name='can_down',
-            shell=False,
-        ),
-        ExecuteProcess(
-            cmd=['sudo', 'ip', 'link', 'set', 'can0', 'type', 'can',
-                 'bitrate', '500000'],
+            cmd=['bash', '-c',
+                 'sudo ip link set can0 down; '
+                 'sudo ip link set can0 type can bitrate 500000; '
+                 'sudo ip link set can0 up'],
             name='can_setup',
-            shell=False,
-        ),
-        ExecuteProcess(
-            cmd=['sudo', 'ip', 'link', 'set', 'up', 'can0'],
-            name='can_up',
             shell=False,
         ),
 

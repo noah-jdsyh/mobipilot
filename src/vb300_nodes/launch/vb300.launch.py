@@ -26,6 +26,12 @@ def generate_launch_description():
         ins_baud_arg,
 
         # ==== 第0步: 初始化 CAN (sudo ip link set can0 ...) ====
+        # EAORA10 厂商镜像开机自动 UP can0/can1, 必须先 down 才能改波特率
+        ExecuteProcess(
+            cmd=['sudo', 'ip', 'link', 'set', 'can0', 'down'],
+            name='can_down',
+            shell=False,
+        ),
         ExecuteProcess(
             cmd=['sudo', 'ip', 'link', 'set', 'can0', 'type', 'can',
                  'bitrate', '500000'],

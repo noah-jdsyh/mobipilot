@@ -1,0 +1,11 @@
+# EAORA10 域控 (Jetson Orin NX, JetPack 6.2) 串口别名
+# 安装: sudo cp 99-eaora10.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+#
+# RS232-1 外部串口 (JetPack 6.2 为 ttyTHS1) -> INS5715DAA 数据口, 460800 8N1, 只出不进
+KERNEL=="ttyTHS1", SYMLINK+="ins_data", MODE="0666"
+# 板载 LC29H GNSS 模组 (JetPack 6.2 为 ttyTHS3), NMEA @115200
+KERNEL=="ttyTHS3", SYMLINK+="lc29h_gnss", MODE="0666"
+#
+# 注意: RS232-2 (ttyTCU0) 是 Orin 的调试控制台, 不要占用;
+# INS5715DAA 的指令口(RS232-2 @115200, AT指令/差分)请接 USB 转串口 (ttyUSBx),
+# 并确认 nvidia 用户在 dialout 组: sudo usermod -aG dialout nvidia

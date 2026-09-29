@@ -124,7 +124,10 @@ void AGPbox::openSerialPort()
 {
     try
     {
-        if((m_UsbLatencyTime < 16) && (m_UsbLatencyTime >= 1))
+        // latency_timer 调整仅对 USB 转串口(ttyUSBx)有效;
+        // 板上 UART(如 EAORA10 的 ttyTHS1)没有该 sysfs 节点, 且 sudo 会卡住进程
+        bool is_usb_serial = (m_port.find("ttyUSB") != std::string::npos);
+        if(is_usb_serial && (m_UsbLatencyTime < 16) && (m_UsbLatencyTime >= 1))
         {
             char command[128] = {0};
             sprintf(command , "echo %d > /sys/bus/usb-serial/devices/ttyUSB0/latency_timer" , m_UsbLatencyTime);
@@ -137,7 +140,9 @@ void AGPbox::openSerialPort()
         imu_ser.setBaudrate(m_baud);
         serial::Timeout to = serial::Timeout::simpleTimeout(0);
         imu_ser.setTimeout(to);
-        imu_ser.setFlowcontrol(serial::flowcontrol_t::flowcontrol_hardware);
+        // 板上 UART 一般未接 RTS/CTS, 硬件流控会导致收发阻塞; 仅 USB 串口保留原行为
+        imu_ser.setFlowcontrol(is_usb_serial ? serial::flowcontrol_t::flowcontrol_hardware
+                                             : serial::flowcontrol_t::flowcontrol_none);
         imu_ser.open();
     }
     catch (serial::IOException& e)

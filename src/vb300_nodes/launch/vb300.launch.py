@@ -14,6 +14,8 @@ import os
 
 def generate_launch_description():
     cfg = os.path.join(get_package_share_directory('vb300_nodes'), 'config')
+    livox_cfg = os.path.join(get_package_share_directory('livox_ros_driver2'),
+                             'config', 'MID360_config.json')
 
     # INS 串口设备参数 (可通过命令行覆盖; 默认 udev 别名, 见 /etc/udev/rules.d/99-ins5715.rules)
     ins_port_arg = DeclareLaunchArgument('ins_port', default_value='/dev/ins_data')
@@ -90,7 +92,7 @@ def generate_launch_description():
                 'multi_topic': 1,           # 每个雷达独立 topic
                 'data_src': 0,              # 在线模式
                 'publish_freq': 10.0,
-                'user_config_path': '/home/cabr/vb300_ws/src/livox_ros_driver2/config/MID360_config.json',
+                'user_config_path': livox_cfg,
             }],
             output='screen',
                     respawn=True,

@@ -22,7 +22,7 @@ class WaypointPlanner(Node):
 
         # ---- 加载路点 ----
         decl = self.declare_parameter('waypoints_file', '')
-        wp_file = self.get_parameter('waypoints_file').value
+        wp_file = os.path.expanduser(self.get_parameter('waypoints_file').value)
         if not wp_file:
             # 默认路径
             from ament_index_python.packages import get_package_share_directory

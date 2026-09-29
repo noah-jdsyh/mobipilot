@@ -65,7 +65,9 @@ grid_perception:
 # ---- 路点规划 + 停障 ----
 planner_node:
   ros__parameters:
-    waypoints_file: /home/cabr/vb300_ws/src/vb300_nodes/config/waypoints_recorded.yaml
+    # 路点文件: 留空则用包内示例 config/waypoints.yaml;
+    # 在车上用 waypoint_recorder 录制后, 填实际路径 (支持 ~ 展开, 如 ~/waypoints_recorded.yaml)
+    waypoints_file: ''
     arrive_radius: 0.5          # 路点到达阈值 [m]
     stop_lookahead: 3.0         # 停障前瞻距离 [m]
     stop_width: 1.2             # 检测宽度 [m] (±0.6, 避开 ±0.7-0.8 的左侧支架结构)

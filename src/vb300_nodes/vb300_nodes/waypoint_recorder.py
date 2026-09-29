@@ -23,6 +23,7 @@ waypoint_recorder.py — 循迹路点录制工具
 
 import sys
 import math
+import os
 import select
 import termios
 import tty
@@ -40,8 +41,7 @@ class WaypointRecorder(Node):
         self.declare_parameter('default_speed', 0.5)   # 路点默认速度 [m/s]
         self.declare_parameter('utm_zone', 50)
         self.declare_parameter('northern', True)
-        self.declare_parameter('output',
-            '/home/cabr/vb300_ws/src/vb300_nodes/config/waypoints_recorded.yaml')
+        self.declare_parameter('output', '~/waypoints_recorded.yaml')
 
         self.create_subscription(InsNav, '/ins/nav', self._on_nav, 10)
         self.cur = None              # 最新 InsNav
@@ -152,7 +152,7 @@ class WaypointRecorder(Node):
                        'alt': round(alt0, 2)},
             'waypoints': pts,
         }
-        path = self.get_parameter('output').value
+        path = os.path.expanduser(self.get_parameter('output').value)
         header = (
             '# 路点文件 (waypoint_recorder 生成)\n'
             '# x/y: 局部ENU [m], 原点见下 origin 字段\n'

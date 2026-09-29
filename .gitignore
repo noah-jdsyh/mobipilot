@@ -7,3 +7,7 @@ __pycache__/
 src/seyond_sw_ros/build/
 src/seyond_sw_ros/install/
 src/seyond_sw_ros/log/
+# inno_sdk 本地构建产物 (需在目标架构上重新 make)
+src/seyond_sw_ros/src/seyond_lidar_ros/src/inno_sdk/build_unix/
+src/seyond_sw_ros/src/seyond_lidar_ros/src/inno_sdk/lib/*.a
+src/seyond_sw_ros/src/seyond_lidar_ros/src/inno_sdk/SDK_VERSION

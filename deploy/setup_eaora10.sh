@@ -7,7 +7,8 @@ WS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 echo "== 1/5 udev 串口别名 (/dev/ins_data -> ttyTHS1, /dev/lc29h_gnss -> ttyTHS3) =="
 sudo cp "$WS/deploy/99-eaora10.rules" /etc/udev/rules.d/
 sudo udevadm control --reload-rules
-sudo udevadm trigger
+sudo udevadm trigger --action=add
+sleep 1
 ls -l /dev/ins_data /dev/lc29h_gnss
 
 echo "== 2/5 用户组: nvidia 加入 dialout (访问 ttyUSBx 指令口) =="

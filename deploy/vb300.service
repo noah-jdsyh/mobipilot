@@ -1,0 +1,19 @@
+[Unit]
+Description=VB300 autonomous stack (ros2 launch vb300_nodes vb300.launch.py)
+# 差分链路就绪 + 网络就绪后再启动
+After=network-online.target ntripclient.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nvidia
+# launch 内的 CAN 初始化需要免密 sudo (deploy/setup_eaora10.sh 已配置)
+ExecStart=/bin/bash -c 'source /opt/ros/humble/setup.bash && source /home/nvidia/vb300_ws/install/setup.bash && exec ros2 launch vb300_nodes vb300.launch.py'
+Restart=on-failure
+RestartSec=5
+
+# 安全注意: 服务启动后, 只要遥控器拨杆在"默认"档且安全条件满足, 车辆会自动进入循迹!
+# 上车/上电第一件事: 确认拨杆在"遥控"档。
+
+[Install]
+WantedBy=multi-user.target

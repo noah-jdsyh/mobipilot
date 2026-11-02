@@ -84,9 +84,9 @@ candump can0 | head -3                     # 确认有 EPS/MCU/EHB 帧
 
   前提:
     底盘上电, 千斤顶架起四轮离地, 遥控器在手, CAN已配置
-    若用 ROS2 方式: can_node 必须运行
+    若用 ROS2 方式: can_bridge_ros 必须运行
       source ~/vb300_ws/install/setup.bash
-      ~/vb300_ws/install/vb300_nodes/bin/can_node
+      ~/vb300_ws/install/vb300_nodes/bin/can_bridge_ros
 
   CAN ID 速查:
     ACU_General (0xCF008FB)       → 智驾发底盘 (控制)
@@ -193,7 +193,7 @@ candump can0 | head -3                     # 确认有 EPS/MCU/EHB 帧
       "{gear: 2, auto_enable: true, epb_release: true, steer_angle: 0.0, throttle_pct: 0.0, brake_pct: 30.0}"
 
   ───────────────────  S8. 转向灯/喇叭/灯光控制  ───────────────────
-  (需先扩 can_node 的 ChassisCmd 支持, 已预留字段 left_signal/right_signal/horn 等)
+  (需先扩 can_bridge_ros 的 ChassisCmd 支持, 已预留字段 left_signal/right_signal/horn 等)
   左转向灯开/关, 右转向灯开/关, 喇叭开/关, 危险警告灯, 制动灯, 倒车灯
 
   ───────────────────  S9. 组合测试 (模拟循迹)  ───────────────────
@@ -241,6 +241,8 @@ candump can0 | head -3                     # 确认有 EPS/MCU/EHB 帧
     Q        退出(自动停车+EPB)
 
   ⚠ 使用前确认: 千斤顶架牢, 遥控器在手, 车内无人
+  ⚠ 2026-10-30 起拨杆联动: 键盘遥控前先将拨杆拨到"遥控"档, 否则拨杆在"默认"档时
+    control_node 会自动使能循迹, 与键盘指令冲突
 
 
 ================================================================================

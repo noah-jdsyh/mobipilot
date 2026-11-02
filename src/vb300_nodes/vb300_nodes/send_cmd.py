@@ -20,6 +20,7 @@ import argparse
 import rclpy
 from rclpy.node import Node
 from vb300_interfaces.msg import ChassisCmd, ChassisState
+from std_msgs.msg import Bool, String
 
 
 class ChassisCommander(Node):
@@ -85,20 +86,34 @@ def main():
         # 订阅一次状态
         print("等待底盘状态...")
         state = None
+        remote = None
+        mode = None
+        last_cmd = None
         def cb(msg): nonlocal state; state = msg
+        def rcb(msg): nonlocal remote; remote = msg.data
+        def mcb(msg): nonlocal mode; mode = msg.data
+        def ccb(msg): nonlocal last_cmd; last_cmd = msg
         sub = node.create_subscription(ChassisState, '/state', cb, 1)
+        rsub = node.create_subscription(Bool, '/remote_manual', rcb, 1)
+        msub = node.create_subscription(String, '/chassis_mode', mcb, 1)
+        csub = node.create_subscription(ChassisCmd, '/cmd', ccb, 1)
+        mode_cn = {'REMOTE': '遥控接管', 'STANDBY': '待命', 'AUTO': '智驾', 'ESTOP': '急停'}
         for _ in range(50):
             rclpy.spin_once(node, timeout_sec=0.1)
-            if state:
-                print(f"车速: {state.speed:.2f} m/s | 转角: {state.steer_angle:.3f} rad "
-                      f"| 制动: {state.brake_pressure:.0f}% | 档位: {state.gear} "
-                      f"| 自动: {state.auto_active} | 电机就绪: {state.motor_ready} | EPB: {state.epb_applied} "
-                      f"| 电量: {state.battery_soc:.0f}% {state.battery_voltage:.0f}V {state.battery_current:.0f}A "
-                      f"| 温度: {state.battery_temp:.0f}°C "
-                      f"| 高压: {state.high_voltage_on} 充电: {state.is_charging} BMS故障: {state.bms_error} "
-                      f"| 接管: {state.steer_takenover} "
-                      f"| 故障: EPS={state.eps_fault} EHB={state.ehb_fault_level}")
+            if state and remote is not None and mode and last_cmd:
                 break
+        if state:
+            print(f"模式: {mode}({mode_cn.get(mode, '?')})" if mode else "模式: 未知", end=' ')
+            print(f"| 请求auto: {last_cmd.auto_enable if last_cmd else '无/cmd'} "
+                  f"| 车速: {state.speed:.2f} m/s | 转角: {state.steer_angle:.3f} rad "
+                  f"| 制动: {state.brake_pressure:.0f}% | 档位: {state.gear} "
+                  f"| 自动: {state.auto_active} | 电机就绪: {state.motor_ready} | EPB: {state.epb_applied} "
+                  f"| 电量: {state.battery_soc:.0f}% {state.battery_voltage:.0f}V {state.battery_current:.0f}A "
+                  f"| 温度: {state.battery_temp:.0f}°C "
+                  f"| 高压: {state.high_voltage_on} 充电: {state.is_charging} BMS故障: {state.bms_error} "
+                  f"| 接管: {state.steer_takenover} "
+                  f"| 拨杆: {'遥控档' if remote else '默认档' if remote is not None else '未知'} "
+                  f"| 故障: EPS={state.eps_fault} EHB={state.ehb_fault_level}")
         else:
             print("⚠️  未收到底盘状态, 检查 CAN 是否连接")
         node.destroy_node()
@@ -107,8 +122,15 @@ def main():
 
     if args.watch:
         print("持续监听底盘状态 (Ctrl+C 退出)...")
+        mode_str = ['未知']
+        req_auto = ['?']
+        def mcb(msg): mode_str[0] = msg.data
+        def ccb(msg): req_auto[0] = str(msg.auto_enable)
+        msub = node.create_subscription(String, '/chassis_mode', mcb, 10)
+        csub = node.create_subscription(ChassisCmd, '/cmd', ccb, 10)
         def cb(msg):
             print(f"\r[{node.get_clock().now().to_msg().sec%1000:03d}] "
+                  f"模式={mode_str[0]} 请求auto={req_auto[0]} "
                   f"速={msg.speed:.2f}m/s 转={msg.steer_angle:.3f}rad "
                   f"制={msg.brake_pressure:.0f}% 档={msg.gear} "
                   f"自动={msg.auto_active} 电机就绪={msg.motor_ready} EPB={msg.epb_applied} "
@@ -121,8 +143,11 @@ def main():
             rclpy.spin(node)
         except KeyboardInterrupt:
             print()
-        node.destroy_node()
-        rclpy.shutdown()
+        try:
+            node.destroy_node()
+            rclpy.shutdown()
+        except Exception:
+            pass   # Ctrl+C 时 context 可能已被信号处理关闭, 忽略重复 shutdown
         return
 
     if args.init:

@@ -30,7 +30,7 @@ setup(
             'grid_node   = vb300_nodes.grid_node:main',
             'planner_node = vb300_nodes.planner_node:main',
             'control_node = vb300_nodes.control_node:main',
-            'can_node    = vb300_nodes.can_node:main',
+            'can_bridge_ros = vb300_nodes.can_bridge_ros:main',
             'keyboard_teleop = vb300_nodes.keyboard_teleop:main',
             'send_cmd   = vb300_nodes.send_cmd:main',
             'livox_udp = vb300_nodes.livox_udp_bridge:main',

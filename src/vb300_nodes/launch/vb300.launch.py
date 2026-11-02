@@ -40,8 +40,8 @@ def generate_launch_description():
         # ==== 1. CAN 收发  Node ====
         Node(
             package='vb300_nodes',
-            executable='can_node',
-            name='can_bridge',
+            executable='can_bridge_ros',
+            name='can_bridge_ros',
             parameters=[os.path.join(cfg, 'vehicle.yaml')],
             output='screen',
                     respawn=True,
@@ -106,13 +106,24 @@ def generate_launch_description():
             package='tf2_ros',
             executable='static_transform_publisher',
             name='tf_base_to_livox_left',
-            arguments=['1.53', '0.625', '0.445', '1.5708', '0', '3.14159', 'base_link', 'livox_left'],
+            arguments=['1.43', '0.675', '0.445', '1.5708', '0', '3.14159', 'base_link', 'livox_left'],
         ),
         Node(
             package='tf2_ros',
             executable='static_transform_publisher',
             name='tf_base_to_livox_right',
-            arguments=['1.53', '-0.625', '0.445', '-1.5708', '0', '3.14159', 'base_link', 'livox_right'],
+            arguments=['1.43', '-0.675', '0.445', '-1.5708', '0', '3.14159', 'base_link', 'livox_right'],
+        ),
+
+        # ==== 3.2 点云 frame_id 转发 (rviz 摆正显示用, 2026-11-02 并入主 launch) ====
+        # /livox/lidar_192_168_1_33|34 → /livox/points_left|right (frame_id=livox_left/right)
+        Node(
+            package='vb300_nodes',
+            executable='cloud_relay_node',
+            name='cloud_relay',
+            output='screen',
+            respawn=True,
+            respawn_delay=2.0,
         ),
 
         # ==== 4. 栅格感知 Node ====

@@ -35,6 +35,13 @@ else
   cmake .. && make -j"$(nproc)" && sudo make install && sudo ldconfig
 fi
 
+echo "== 6/6 systemd 自启服务 (ntripclient + vb300 全系统) =="
+sudo cp "$WS/deploy/vb300.service" /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable vb300.service
+echo "vb300.service 已 enable (未 start; 首次实车验证通过前请勿 start)"
+echo "⚠ 自启后拨杆在默认档且条件满足时车辆会自动循迹, 上车先确认拨杆在遥控档!"
+
 echo ""
 echo "✅ 部署完成。编译: cd $WS && colcon build && bash fix_ros2run.sh"
 echo "   雷达配置: enP1p1s0 = 192.168.1.123 (MID360_config.json 的 host IP 需与本机一致)"

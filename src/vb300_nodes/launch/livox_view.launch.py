@@ -47,13 +47,13 @@ def generate_launch_description():
         package='tf2_ros',
         executable='static_transform_publisher',
         name='tf_base_to_livox_left',
-        arguments=['1.53', '0.625', '0.445', '1.5708', '0', '3.14159', 'base_link', 'livox_left'],
+        arguments=['1.43', '0.675', '0.445', '1.5708', '0', '3.14159', 'base_link', 'livox_left'],
     )
     tf_right = Node(
         package='tf2_ros',
         executable='static_transform_publisher',
         name='tf_base_to_livox_right',
-        arguments=['1.53', '-0.625', '0.445', '-1.5708', '0', '3.14159', 'base_link', 'livox_right'],
+        arguments=['1.43', '-0.675', '0.445', '-1.5708', '0', '3.14159', 'base_link', 'livox_right'],
     )
 
     # 点云 frame_id 转发 (livox_frame → livox_left/right), 使 rviz 能按 TF 摆正两台倒置雷达

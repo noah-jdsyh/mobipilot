@@ -5,7 +5,7 @@ waypoint_recorder.py — 循迹路点录制工具
 用法:
   1. 确认 /ins/nav 已发布 (pbox_node + ins_nav_node 运行中, RTK 固定解最佳)
   2. ros2 run vb300_nodes waypoint_recorder
-  3. 遥控车沿路线行驶, 自动按间距打点 (或手动补点)
+  3. 遥控车沿路线行驶, 直道自动按间距打点, 弯道按航向变化自动加密 (或手动补点)
   4. 按 S 保存, Q 保存并退出
 
 按键:
@@ -37,7 +37,9 @@ from vb300_interfaces.msg import InsNav
 class WaypointRecorder(Node):
     def __init__(self):
         super().__init__('waypoint_recorder')
-        self.declare_parameter('min_dist', 1.0)        # 自动打点间距 [m]
+        self.declare_parameter('min_dist', 1.0)        # 直道自动打点间距 [m]
+        self.declare_parameter('corner_deg', 8.0)      # 弯道自动补点: 航向变化超此角度[deg]即打点
+        self.declare_parameter('corner_min_dist', 0.2) # 弯道补点最小间距[m], 防原地打方向刷点
         self.declare_parameter('default_speed', 0.5)   # 路点默认速度 [m/s]
         self.declare_parameter('utm_zone', 50)
         self.declare_parameter('northern', True)
@@ -91,12 +93,21 @@ class WaypointRecorder(Node):
                 if self.origin is None:
                     continue
                 x, y = self._project(m.latitude, m.longitude)
-                self._last_xy = (x, y)
-                # 自动打点
-                if self.auto and (not self.points or
-                        math.hypot(x - self.points[-1][0],
-                                   y - self.points[-1][1]) >= self.get_parameter('min_dist').value):
-                    self._add_point(x, y, auto=True)
+                self._last_xy = (x, y, m.yaw)
+                # 自动打点: 直道按 min_dist 间距; 弯道航向变化超 corner_deg 自动加密
+                if self.auto:
+                    if not self.points:
+                        self._add_point(x, y, m.yaw, auto=True)
+                    else:
+                        dist = math.hypot(x - self.points[-1][0],
+                                          y - self.points[-1][1])
+                        dyaw = abs((m.yaw - self.points[-1][3] + math.pi)
+                                   % (2 * math.pi) - math.pi)
+                        corner = dyaw >= math.radians(
+                            self.get_parameter('corner_deg').value) \
+                            and dist >= self.get_parameter('corner_min_dist').value
+                        if corner or dist >= self.get_parameter('min_dist').value:
+                            self._add_point(x, y, m.yaw, auto=True, corner=corner)
                 # 按键
                 if interactive and select.select([fd], [], [], 0)[0]:
                     self._on_key(fd)
@@ -133,17 +144,17 @@ class WaypointRecorder(Node):
 
     # ---------------- 打点/保存 ----------------
 
-    def _add_point(self, x, y, auto):
+    def _add_point(self, x, y, yaw, auto, corner=False):
         speed = self.get_parameter('default_speed').value
-        self.points.append((round(x, 3), round(y, 3), speed))
-        tag = '自动' if auto else '手动'
+        self.points.append((round(x, 3), round(y, 3), speed, round(yaw, 4)))
+        tag = '弯道' if corner else ('自动' if auto else '手动')
         print(f'[{tag}] #{len(self.points)}: x={x:.2f} y={y:.2f}')
 
     def save(self):
         if not self.points:
             print('没有路点, 不保存')
             return
-        pts = [{'x': x, 'y': y, 'speed': s} for x, y, s in self.points]
+        pts = [{'x': x, 'y': y, 'speed': s} for x, y, s, _yaw in self.points]
         # 末点停车
         pts[-1]['speed'] = 0.0
         lat0, lon0, alt0 = self.origin

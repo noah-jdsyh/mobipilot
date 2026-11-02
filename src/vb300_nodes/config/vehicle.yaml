@@ -1,7 +1,7 @@
 # VB300 车辆与传感器参数 (ROS2 标准参数文件, 按节点名分节)
 
-# ---- CAN 收发桥 ----
-can_bridge:
+# ---- CAN 收发桥 + 模式状态机 ----
+can_bridge_ros:
   ros__parameters:
     can_interface: can0
     bitrate: 500000             # 厂家确认 (实际由 launch 中 ip link 设置)
@@ -26,9 +26,9 @@ ins_nav_node:
   ros__parameters:
     utm_zone: 50                # UTM分带: 北京116.7°E → 50带
     northern: true
-    origin_lat: 39.51987080     # 录制路点时的原点 (waypoints_recorded.yaml, 2026-07-26 第三条路线)
-    origin_lon: 116.71629860    # 固定后每次启动坐标系一致, 路点不漂移
-    origin_alt: 3.17
+    origin_lat: 39.52017350     # 录制路点时的原点 (waypoints_flowerbed.yaml, 2026-11-01 花坛环线)
+    origin_lon: 116.71637820    # 固定后每次启动坐标系一致, 路点不漂移
+    origin_alt: 3.06
     ins_topic: /Ins
 
 # ---- 双雷达栅格感知 ----
@@ -42,21 +42,21 @@ grid_perception:
     # 车身自遮挡过滤盒 (base_link): 盒内点不视为障碍 (实测车身右侧护栏 y=-0.5 会误触发停障)
     body_x_min: -0.35           # 车尾后 0.35 (后悬0.22+余量)
     body_x_max: 1.75            # 车头前 0.2 (前悬1.538+雷达支架+余量)
-    body_y_abs: 0.8            # 半宽 0.45 + 雷达支架 0.625 + 余量
+    body_y_abs: 0.8            # 半宽 0.45 + 雷达支架 0.675 + 余量 (2026-10-30 支架外移后余量仅剩 0.125, 勿再外移)
     # 雷达外参 (livox→base_link): base_link=后轴中心地面投影, 车头 +x, 左 +y, 上 +z
     # 安装方式 (2026-07 实测): 左右对称倒置(球罩朝地), M12 出线垂直指向车体中轴线
     #   雷达系约定 (手册坐标定义顶视图): M12 出线方向 = -X, Z 出球罩, 右手系
-    #   位置: 前轴前 0.28m (轴距1.25m → x=1.53), 距中轴 ±0.625, 视窗球心离地 0.445
+    #   位置 (2026-10-30 重测, 法兰中心): 距后轴 1.43m (轴距1.25m → 前轴前 0.18m), 距中轴 ±0.675, 视窗球心离地 0.445 (法兰离地 0.485)
     #   姿态: 倒置 roll=π; 出线=-X, +X 朝外 (近场车身侧面17.5cm证据+装车确认); 左雷达 Y 朝车头 yaw=+π/2; 右雷达 Y 朝车尾 yaw=-π/2
     #   左右归属已由装车确认: 192.168.1.33=左, 192.168.1.34=右
-    lidar_33_x: 1.53            # 左雷达
-    lidar_33_y: 0.625
+    lidar_33_x: 1.43            # 左雷达
+    lidar_33_y: 0.675
     lidar_33_z: 0.445
     lidar_33_roll: 3.1416
     lidar_33_pitch: 0.0
     lidar_33_yaw: 1.5708
-    lidar_34_x: 1.53            # 右雷达
-    lidar_34_y: -0.625
+    lidar_34_x: 1.43            # 右雷达
+    lidar_34_y: -0.675
     lidar_34_z: 0.445
     lidar_34_roll: 3.1416
     lidar_34_pitch: 0.0
@@ -67,10 +67,13 @@ planner_node:
   ros__parameters:
     # 路点文件: 留空则用包内示例 config/waypoints.yaml;
     # 在车上用 waypoint_recorder 录制后, 填实际路径 (支持 ~ 展开, 如 ~/waypoints_recorded.yaml)
-    waypoints_file: ''
+    # 2026-10-30: 指向控制器上 2026-07-26 录制的第三条路线 (70点);
+    # 注意 origin_lat/lon (ins_nav_node节) 是该路线录制时的原点, 换路线必须一起换
+    waypoints_file: /home/nvidia/vb300_ws/src/vb300_nodes/config/waypoints_flowerbed.yaml
     arrive_radius: 0.5          # 路点到达阈值 [m]
     stop_lookahead: 3.0         # 停障前瞻距离 [m]
     stop_width: 1.2             # 检测宽度 [m] (±0.6, 避开 ±0.7-0.8 的左侧支架结构)
+    loop_mode: true             # 环线模式: 到末点回绕继续跑 (2026-11-01 花坛环线); 跑单程路线时改 false
 
 # ---- 纯跟踪控制 ----
 control_node:
@@ -79,9 +82,16 @@ control_node:
     # 最大前轮转角 [rad]: 机械/协议极限为方向盘±780°÷24.375=32°(0.5585rad)
     # 取 0.55(31.5°, R≈2.05m) 接近用满, 对应最小转弯半径约2m (2026-07-26 实测路线需要)
     max_steer_angle: 0.55
-    max_speed: 1.39             # 最高车速 m/s (5km/h)
+    max_speed: 1.0              # 最高车速 m/s 硬上限 (2026-11-01 花坛环线 1m/s)
     min_lookahead: 1.0          # 最小前视距离 [m] (1.5→1.0: 弯道贴合更紧, 防切弯 2026-07-26)
     lookahead_gain: 0.5         # 速度增益系数
     kp_speed: 10.0
     ki_speed: 2.0
     kd_speed: 0.0
+    # 遥控器拨杆联动 (2026-10-30): true=拨到默认档且条件满足时自动使能循迹, 拨到遥控档立即退出
+    # false=恢复旧的纯 /engage 手动使能方式
+    remote_auto_engage: true
+    # RTK 固定解门控 (2026-10-30, 室内浮点解误使能事故的修复): 使能需 /ins/nav status==5;
+    # 行驶中掉解超 rtk_lost_timeout 秒 → 急停退出. 调试可设 false 绕过(仅限架空台架!)
+    require_rtk_fixed: true
+    rtk_lost_timeout: 3.0

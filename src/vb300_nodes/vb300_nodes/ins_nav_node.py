@@ -8,6 +8,7 @@ ins_nav_node.py — 循迹定位转换节点
   /ins/nav     vb300_interfaces/InsNav   100Hz  自定义循迹定位消息 (对齐后才发)
   /ins/odom    nav_msgs/Odometry         100Hz  兼容 planner/control 现有接口
   /ins/status  std_msgs/UInt8              1Hz  设备状态 (始终发布)
+  /tf          map→base_link             100Hz  rviz 可视化用 (2026-11-02 补)
 
 依赖链路: INS5715DAA --RS232--> pbox_node --/Ins--> 本节点
 注意: pbox_node 需以 MsgType=1 (Asensing msg) 运行。
@@ -22,7 +23,8 @@ from imu_msgs.msg import Imu
 from vb300_interfaces.msg import InsNav
 from nav_msgs.msg import Odometry
 from std_msgs.msg import UInt8, Header
-from geometry_msgs.msg import Quaternion, Point, Twist, Vector3
+from geometry_msgs.msg import Quaternion, Point, Twist, Vector3, TransformStamped
+from tf2_ros import TransformBroadcaster
 
 
 # INS 状态枚举 (与 ins_node.py / 既有下游一致)
@@ -51,6 +53,7 @@ class InsNavNode(Node):
         self.nav_pub    = self.create_publisher(InsNav,  '/ins/nav',    10)
         self.odom_pub   = self.create_publisher(Odometry,'/ins/odom',   10)
         self.status_pub = self.create_publisher(UInt8,   '/ins/status', 10)
+        self.tf_bcaster = TransformBroadcaster(self)   # map→base_link, rviz 用
 
         self.create_subscription(
             Imu, self.get_parameter('ins_topic').value, self._on_ins, 10)
@@ -72,6 +75,7 @@ class InsNavNode(Node):
 
         # --- 解状态映射 (附录一: 48/49/50固定 32/34浮点 16单点 17伪距差分) ---
         pt = m.position_type
+        prev_status = self.status
         if pt in (48, 49, 50):
             self.status = INSStatus.FIXED_RTK
         elif pt in (32, 33, 34):
@@ -82,6 +86,9 @@ class InsNavNode(Node):
             self.status = INSStatus.SINGLE
         if not aligned or (m.latitude == 0.0 and m.longitude == 0.0):
             self.status = INSStatus.ALIGNING
+        if self.status != prev_status:
+            self._log_status_change(prev_status, pt)
+        if self.status == INSStatus.ALIGNING:
             return          # 位置未对准, 定位字段无效, 不发布
 
         # --- 原点与 UTM 投影 ---
@@ -136,7 +143,33 @@ class InsNavNode(Node):
             angular=Vector3(x=0.0, y=0.0, z=yaw_rate))
         self.odom_pub.publish(odom)
 
+        # --- TF: map → base_link (rviz 可视化; 2D, 仅用 x/y/yaw, z=0地面) ---
+        tf = TransformStamped()
+        tf.header = Header(stamp=now, frame_id='map')
+        tf.child_frame_id = 'base_link'
+        tf.transform.translation.x = x
+        tf.transform.translation.y = y
+        tf.transform.translation.z = 0.0
+        tf.transform.rotation.x = 0.0
+        tf.transform.rotation.y = 0.0
+        tf.transform.rotation.z = math.sin(yaw / 2.0)
+        tf.transform.rotation.w = math.cos(yaw / 2.0)
+        self.tf_bcaster.sendTransform(tf)
+
     # ================== 状态发布 ==================
+
+    _STATUS_NAMES = {0: 'UNINIT', 1: 'ALIGNING', 2: 'SINGLE', 3: 'DGPS',
+                     4: 'FLOAT_RTK', 5: 'FIXED_RTK', 6: 'INS_ONLY', 7: 'FAULT'}
+
+    def _log_status_change(self, prev, pt):
+        """[定位] 解状态跳变日志: 离开固定解告警, 恢复固定解提示"""
+        old = self._STATUS_NAMES.get(prev, '?')
+        new = self._STATUS_NAMES.get(self.status, '?')
+        if self.status == INSStatus.FIXED_RTK:
+            self.get_logger().info(f'[定位] 解状态恢复: {old} → {new}')
+        else:
+            self.get_logger().warn(
+                f'[定位] 解状态变化: {old} → {new} (position_type={pt}, 循迹只允许 FIXED_RTK)')
 
     def _publish_status(self):
         self.status_pub.publish(UInt8(data=self.status))

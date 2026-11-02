@@ -3,13 +3,16 @@
 control_node.py  —  Pure Pursuit 转向 + PID 速度
 输入: /ins/odom  /plan/path  /plan/stop  /state
 输出: /cmd  (ChassisCmd)
+
+注: /cmd 只是运动意图, 最终下发 CAN 由 can_bridge_ros 的模式门控决定
+    (遥控接管/故障/看门狗在 can_bridge_ros 还有第二道防线, 2026-10-30)
 """
 
 import rclpy
 from rclpy.node import Node
 from nav_msgs.msg import Path, Odometry
 from std_msgs.msg import Bool, Float32
-from vb300_interfaces.msg import ChassisCmd, ChassisState
+from vb300_interfaces.msg import ChassisCmd, ChassisState, InsNav
 import math
 
 
@@ -48,12 +51,31 @@ class PurePursuitController(Node):
         # ---- 自动驾驶开关 ----
         self.engaged = False  # 默认关闭, 需手动发送 /engage
 
+        # ---- 遥控器拨杆联动 (2026-10-30) ----
+        # /remote_manual: True=遥控档(人工接管) False=默认档(允许智驾)
+        # 默认档 + 安全条件满足 → 自动使能; 遥控档 → 立即退出
+        self.declare_parameter('remote_auto_engage', True)
+        self.remote_auto_engage = self.get_parameter('remote_auto_engage').value
+        self.remote_manual = True   # 失安全: 未收到拨杆状态前按遥控档处理
+        self.sw_inhibit = False     # 软件急停抑制: /engage false 置位, 拨杆循环一次解除
+
+        # ---- RTK 固定解门控 (2026-10-30) ----
+        # 浮点解位置可能偏数米, 严禁循迹: 使能需 status==5, 行驶中掉解超 rtk_lost_timeout → 急停
+        self.declare_parameter('require_rtk_fixed', True)
+        self.require_rtk_fixed = self.get_parameter('require_rtk_fixed').value
+        self.declare_parameter('rtk_lost_timeout', 3.0)   # [s]
+        self.rtk_lost_timeout = self.get_parameter('rtk_lost_timeout').value
+        self.nav_status = None      # /ins/nav status: 5=RTK固定
+        self._rtk_lost_since = None
+
         # ---- 订阅 ----
         self.create_subscription(Odometry, '/ins/odom', self.odom_cb, 10)
         self.create_subscription(Path, '/plan/path', self.path_cb, 10)
         self.create_subscription(Bool, '/plan/stop', self.stop_cb, 10)
         self.create_subscription(ChassisState, '/state', self.state_cb, 10)
         self.create_subscription(Bool, '/engage', self.engage_cb, 10)
+        self.create_subscription(Bool, '/remote_manual', self.remote_cb, 10)
+        self.create_subscription(InsNav, '/ins/nav', self.nav_cb, 10)
         self.create_subscription(Float32, '/plan/target_speed', self.target_speed_cb, 10)
         self.target_speed = None      # 来自 planner 的路点速度, None=用默认值
 
@@ -85,9 +107,43 @@ class PurePursuitController(Node):
     def state_cb(self, msg: ChassisState):
         self.chassis_state = msg
 
+    def nav_cb(self, msg: InsNav):
+        """/ins/nav: status 5=RTK固定; 掉解计时供急停判断"""
+        if msg.status == 5:
+            self._rtk_lost_since = None
+        elif self._rtk_lost_since is None:
+            self._rtk_lost_since = self.get_clock().now()
+        if msg.status != self.nav_status:
+            names = {0: 'UNINIT', 1: 'ALIGNING', 2: 'SINGLE', 3: 'DGPS',
+                     4: 'FLOAT_RTK', 5: 'FIXED_RTK', 6: 'INS_ONLY', 7: 'FAULT'}
+            old = names.get(self.nav_status, '?')
+            new = names.get(msg.status, '?')
+            if msg.status == 5:
+                self.get_logger().info(f'[定位] RTK: {old} → {new}')
+            else:
+                self.get_logger().warn(f'[定位] RTK掉解: {old} → {new} (使能/续驶都要求固定解)')
+        self.nav_status = msg.status
+
+    def _rtk_fixed(self):
+        return (not self.require_rtk_fixed) or self.nav_status == 5
+
+    def remote_cb(self, msg: Bool):
+        """遥控器拨杆: True=遥控档(人工), False=默认档(智驾)"""
+        prev = self.remote_manual
+        self.remote_manual = msg.data
+        if msg.data and self.engaged:
+            self.engaged = False
+            self.get_logger().warn('⛔ 拨杆切到遥控档, 自动驾驶退出, 人工接管')
+        if prev and not msg.data:
+            # 完成一次 遥控→默认 循环, 解除软件急停抑制
+            if self.sw_inhibit:
+                self.sw_inhibit = False
+                self.get_logger().info('软件急停抑制已解除 (拨杆循环)')
+
     def engage_cb(self, msg: Bool):
-        """/engage 话题: True=启用自动驾驶, False=关闭"""
+        """/engage 话题: True=启用自动驾驶, False=关闭(并抑制自动使能, 拨杆循环一次解除)"""
         if msg.data and not self.engaged:
+            self.sw_inhibit = False
             # 启用前检查底盘是否允许
             if self.chassis_state is None:
                 self.get_logger().warn('底盘状态未知, 无法启用自动驾驶')
@@ -95,11 +151,16 @@ class PurePursuitController(Node):
             if not self.chassis_state.motor_ready:
                 self.get_logger().warn('电机未就绪, 无法启用自动驾驶')
                 return
+            if not self._rtk_fixed():
+                self.get_logger().warn(f'RTK 未固定 (status={self.nav_status}), 无法启用自动驾驶')
+                return
             self.engaged = True
             self.get_logger().info('✅ 自动驾驶已启用')
-        elif not msg.data and self.engaged:
+        elif not msg.data:
+            if self.engaged:
+                self.get_logger().info('⛔ 自动驾驶已退出')
             self.engaged = False
-            self.get_logger().info('⛔ 自动驾驶已退出')
+            self.sw_inhibit = True
 
     def control_loop(self):
         """主控制循环 50Hz"""
@@ -118,6 +179,16 @@ class PurePursuitController(Node):
             emergency = True
             self.get_logger().error(f'INS 数据中断 {odom_elapsed:.2f}s!', throttle_duration_sec=1)
 
+        # ---- RTK 掉解急停: 行驶中(engaged)非固定解持续超 rtk_lost_timeout ----
+        if self.engaged and self.require_rtk_fixed and self.nav_status != 5 \
+                and self._rtk_lost_since is not None:
+            rtk_lost = (self.get_clock().now() - self._rtk_lost_since).nanoseconds * 1e-9
+            if rtk_lost > self.rtk_lost_timeout:
+                emergency = True
+                self.get_logger().error(
+                    f'RTK 非固定解 {rtk_lost:.1f}s (status={self.nav_status}), 急停!',
+                    throttle_duration_sec=1)
+
         # ---- 停障: 刹停等待, 障碍清除后自动继续 (不退出 engaged, 不拉EPB) ----
         # 与急停区分: 停障是常规交互(行人经过), 急停只留给定位中断和硬件故障
         if self.stop_flag and self.engaged:
@@ -126,7 +197,8 @@ class PurePursuitController(Node):
             cmd.brake_pct = 100.0         # 全力刹停 (60%实测刹不住会蠕行 2026-07-26)
             cmd.auto_enable = True
             self.cmd_pub.publish(cmd)
-            self.get_logger().warn('停障等待中 (障碍清除后自动继续)', throttle_duration_sec=5)
+            self.get_logger().warn('[控制] 规划请求停车, 制动100% (原因看 planner 日志: 停障 或 终点锁存)',
+                                   throttle_duration_sec=5)
             return
 
         if self.chassis_state is not None:
@@ -164,12 +236,26 @@ class PurePursuitController(Node):
         # ---- 未启用自动驾驶 → 上电自举序列 ----
         # 底盘联锁: EPB释放需自动模式(实测), 电机就绪需EPB释放, engage需电机就绪
         # 因此未使能时也保持自动模式+N档+零油门, 让EPB自动释放完成就绪
+        # 拨杆自动使能: 默认档 + 安全条件全满足 → 自动进入循迹 (2026-10-30)
+        if (not self.engaged and self.remote_auto_engage
+                and not self.remote_manual and not self.sw_inhibit
+                and self.chassis_state is not None
+                and self.chassis_state.motor_ready
+                and not self.chassis_state.eps_fault
+                and self.chassis_state.ehb_fault_level == 0
+                and odom_elapsed <= self.odom_timeout
+                and self._rtk_fixed()
+                and self.path is not None and len(self.path.poses) >= 2):
+            self.engaged = True
+            self.get_logger().info('✅ 拨杆在默认档, 自动驾驶自动使能')
+
         if not self.engaged:
             cmd.steer_angle = 0.0
             cmd.throttle_pct = 0.0
             cmd.brake_pct = 0.0
             cmd.gear = 0              # N档, 不会动
-            cmd.auto_enable = True    # 自动模式才能释放EPB (实车验证)
+            # 遥控档时彻底交出控制权 (不发自动模式), 默认档保持自举
+            cmd.auto_enable = not self.remote_manual
             cmd.epb_release = True
             self.cmd_pub.publish(cmd)
             return
@@ -212,7 +298,9 @@ class PurePursuitController(Node):
 
         # --- PID 速度控制 ---
         # 目标速度: 优先用 planner 下发的路点速度 (含终点0), 否则默认0.5
+        # max_speed 硬上限: 无论路点写多大, 都不超过该值 (2026-10-30 实车限速)
         target_speed = self.target_speed if self.target_speed is not None else 0.5
+        target_speed = min(target_speed, self.get_parameter('max_speed').value)
         vel_err = target_speed - self.cur_speed
 
         kp = self.get_parameter('kp_speed').value
@@ -231,9 +319,20 @@ class PurePursuitController(Node):
             brake = min(abs(vel_err) * 30, 100.0)
             cmd.brake_pct = float(brake)
             cmd.throttle_pct = 0.0
+            self.get_logger().info(
+                f'[控制] 超速减速制动: v={self.cur_speed:.2f} 目标={target_speed:.2f} 制动={brake:.0f}%',
+                throttle_duration_sec=2)
 
         cmd.auto_enable = self.engaged
         self.cmd_pub.publish(cmd)
+
+        # 循迹状态周期日志 (2s一条): 现场排查"为什么制动/为什么不走"看这条
+        self.get_logger().info(
+            f'[控制] v={self.cur_speed:.2f}m/s 目标={target_speed:.2f} '
+            f'油门={cmd.throttle_pct:.0f}% 制动={cmd.brake_pct:.0f}% '
+            f'转向={cmd.steer_angle:+.3f}rad RTK={self.nav_status} '
+            f'定位延迟={odom_elapsed:.2f}s',
+            throttle_duration_sec=2)
 
 
 def main():

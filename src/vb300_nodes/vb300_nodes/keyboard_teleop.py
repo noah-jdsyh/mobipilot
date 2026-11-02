@@ -5,8 +5,8 @@ keyboard_teleop.py  —  键盘遥控底盘测试
 用法:  ros2 run vb300_nodes keyboard_teleop
 按键:  W/S 油门加减,  A/D 左转右转,  C 转向回正,  空格急刹,  Q 退出
 
-前提: can_node 必须在运行 (负责 /cmd → CAN 转换)
-      ros2 run vb300_nodes can_node
+前提: can_bridge_ros 必须在运行 (负责 /cmd 门控 → CAN 转换)
+      ros2 run vb300_nodes can_bridge_ros
 """
 
 import tty

@@ -42,16 +42,11 @@ void LivoxLidarCallback::LidarInfoChangeCallback(const uint32_t handle,
 
   LidarDevice* lidar_device = GetLidarDevice(handle, client_data);
   if (lidar_device == nullptr) {
-    std::cout << "found lidar not defined in the user-defined config, ip: " << IpNumToString(handle) << std::endl;
-    // add lidar device
-    uint8_t index = 0;
-    int8_t ret = lds_lidar->cache_index_.GetFreeIndex(kLivoxLidarType, handle, index);
-    if (ret != 0) {
-      std::cout << "failed to add lidar device, lidar ip: " << IpNumToString(handle) << std::endl;
-      return;
-    }
-    LidarDevice *p_lidar = &(lds_lidar->lidars_[index]);
-    p_lidar->lidar_type = kLivoxLidarType;
+    // 多进程部署时每台驱动只允许配置 user_config 中声明的雷达；
+    // 同网段广播发现的另一台雷达必须忽略，否则会互相改写 host 端口.
+    std::cout << "ignoring lidar not defined in the user-defined config, ip: "
+              << IpNumToString(handle) << std::endl;
+    return;
   } else {
     // set the lidar according to the user-defined config
     const UserLivoxLidarConfig& config = lidar_device->livox_config;

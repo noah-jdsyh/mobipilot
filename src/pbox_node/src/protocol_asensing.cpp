@@ -105,7 +105,7 @@ bool ProtocolAsensing::analysisData(const std::string& data)
 			const uint8_t* sub_address = data_address + start_index;
 			if (protocolLengthMap.find(packet_type) == protocolLengthMap.end())
 			{
-				if (start_index < _receive_data.size() - 2)
+				if (static_cast<size_t>(start_index) + 2 < _receive_data.size())
 				{
 					start_index += 2;
 				}
@@ -117,7 +117,8 @@ bool ProtocolAsensing::analysisData(const std::string& data)
 			else
 			{
 				/* parse massage */
-				if (_receive_data.size() - start_index - 1 > protocolLengthMap[packet_type])
+				const int pkt_len = protocolLengthMap[packet_type];
+				if (pkt_len >= 0 && _receive_data.size() > static_cast<size_t>(start_index) + 1 + static_cast<size_t>(pkt_len))
 				{
 					protocolMap[packet_type]->subData(sub_address, start_index);
 				}
@@ -129,7 +130,7 @@ bool ProtocolAsensing::analysisData(const std::string& data)
 		}
 		else
 		{
-			if(start_index < _receive_data.size() - 1)
+			if (static_cast<size_t>(start_index) + 1 < _receive_data.size())
 			{
 				start_index++;
 			}
@@ -140,12 +141,12 @@ bool ProtocolAsensing::analysisData(const std::string& data)
 		}
 	}//end while
 
-	if (start_index > 0 && _receive_data.size() > start_index)
+	if (start_index > 0 && _receive_data.size() > static_cast<size_t>(start_index))
 	{
 		//去掉已遍历过的数据
 		_receive_data.erase(_receive_data.begin(), _receive_data.begin() + start_index);
 	}
-	else if (start_index > 0 && _receive_data.size() == start_index)
+	else if (start_index > 0 && _receive_data.size() == static_cast<size_t>(start_index))
 	{
 		_receive_data.clear();
 	}
@@ -158,6 +159,7 @@ bool ProtocolAsensing::registProtocol(const std::string &protocolFlag , int leng
 	protocolLengthMap.insert(std::pair<std::string, int>(protocolFlag, length));
 	protocolMap.insert(std::pair<std::string, ProtocolAsensing*>(protocolFlag, sub));
 	//TinyLog::info("regist protocol:%s length: %d\n" , protocolFlag.c_str() , length);
+	return true;
 }
 void ProtocolAsensing::toQuaternion(double* rpy , double* quaterArray)
 {

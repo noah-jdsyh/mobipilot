@@ -9,4 +9,6 @@ rsync -a --delete \
   --exclude='build/' --exclude='install/' --exclude='log/' \
   "$WS/" "$TARGET:~/vb300_ws/"
 
-ssh "$TARGET" 'source /opt/ros/humble/setup.bash && cd ~/vb300_ws && colcon build && bash fix_ros2run.sh'
+ssh "$TARGET" 'source /opt/ros/humble/setup.bash && cd ~/vb300_ws && colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF && bash fix_ros2run.sh'
+# pbox_node(INS驱动) 在 -O3 下会段错误，单独用无优化重建覆盖
+ssh "$TARGET" 'source /opt/ros/humble/setup.bash && cd ~/vb300_ws && colcon build --packages-select pbox_node --cmake-force-configure --cmake-args -DCMAKE_BUILD_TYPE= && bash fix_ros2run.sh'

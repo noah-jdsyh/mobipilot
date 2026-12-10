@@ -1,0 +1,27 @@
+#!/bin/bash
+# VB300 定位模式切换 (安装到 /usr/local/bin/vb300-mode)
+#   vb300-mode rtk     切到 RTK/INS 组合导航定位 (需接好 INS5715DAA)
+#   vb300-mode ndt     切到 NDT 点云定位 (需 pcd 地图, 不依赖 INS)
+#   vb300-mode status  查看当前模式与服务状态
+# 模式写入 /home/nvidia/vb300_mode, vb300.service 启动时读取, 重启后保持
+set -u
+MODE_FILE=/home/nvidia/vb300_mode
+
+case "${1:-status}" in
+  rtk|ndt)
+    echo "$1" > "$MODE_FILE" || { echo "写模式文件失败: $MODE_FILE"; exit 1; }
+    echo ">> 正在重启 vb300 服务 (模式: $1) ..."
+    sudo /bin/systemctl restart vb300.service
+    sleep 3
+    echo ">> 服务状态: $(systemctl is-active vb300.service)"
+    echo ">> 注意: 等约 30 秒节点全部起来后, 用 bash ~/preflight.sh 确认全绿再发车"
+    ;;
+  status)
+    echo "当前模式: $(cat "$MODE_FILE" 2>/dev/null || echo 'rtk (默认, 模式文件不存在)')"
+    echo "服务状态: $(systemctl is-active vb300.service)"
+    ;;
+  *)
+    echo "用法: vb300-mode rtk|ndt|status"
+    exit 1
+    ;;
+esac

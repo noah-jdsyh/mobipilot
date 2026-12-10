@@ -13,6 +13,12 @@ from rclpy.node import Node
 from nav_msgs.msg import Path, Odometry
 from std_msgs.msg import Bool, Float32
 from vb300_interfaces.msg import ChassisCmd, ChassisState, InsNav
+from .control_math import (
+    distance_to_route,
+    limit_steer_rate,
+    select_forward_target,
+    wrap_angle,
+)
 import math
 
 
@@ -23,6 +29,7 @@ class PurePursuitController(Node):
         # ---- 车辆参数 ----
         self.declare_parameter('wheelbase',      1.25)    # 轴距 [m]
         self.declare_parameter('max_steer_angle', 0.55)   # 最大前轮转角 [rad] (机械极限0.5585)
+        self.declare_parameter('max_steer_rate',  0.35)   # 指令转角变化率上限 [rad/s]
         self.declare_parameter('max_speed',       1.39)   # 最高车速 m/s (5km/h)
         self.declare_parameter('min_lookahead',   1.5)    # 最小前视距离 [m]
         self.declare_parameter('lookahead_gain',  0.5)    # 速度增益
@@ -34,6 +41,8 @@ class PurePursuitController(Node):
         # ---- 状态 ----
         self.pose = (0.0, 0.0, 0.0)   # x, y, yaw
         self.cur_speed = 0.0
+        self.previous_steer_cmd = 0.0
+        self._target_xy = None
         self.path = None
         self.stop_flag = False
         self.chassis_state = None
@@ -67,6 +76,31 @@ class PurePursuitController(Node):
         self.rtk_lost_timeout = self.get_parameter('rtk_lost_timeout').value
         self.nav_status = None      # /ins/nav status: 5=RTK固定
         self._rtk_lost_since = None
+
+        # ---- 使能对齐门控 (2026-11-05) ----
+        # 使能时车头方向必须与"规划路径方向"大致一致, 否则纯跟踪会满舵掰向路径。
+        # 双保险: planner 索引锁错(路径指向错误方向)或车真的横停在路线上,
+        # 两种情况的使能瞬间表现都是满舵冲刺, 在这里一并拦下
+        self.declare_parameter('engage_max_heading_deg', 30.0)  # 使能时航向与路径方向允许偏差
+        self.declare_parameter('engage_max_dist', 1.2)          # 使能时离路径最大距离 [m]
+        self.declare_parameter('engage_stationary_speed', 0.1)  # 使能前低速阈值 [m/s]
+        self.declare_parameter('engage_stationary_time', 0.5)   # 使能前静止确认时间 [s]
+        self.declare_parameter('engage_target_heading_deg', 30.0)  # 超过该目标点误差进入回线 [deg]
+        self.declare_parameter('recovery_max_heading_deg', 45.0)   # 允许低速回线的最大目标点误差 [deg]
+        self.declare_parameter('recovery_abort_heading_deg', 60.0) # 回线中误差扩大到此值则停车 [deg]
+        self.declare_parameter('recovery_max_dist', 1.5)        # 回线中允许的最大横偏 [m]
+        self.declare_parameter('recovery_speed', 0.3)           # 回线最高速度 [m/s]
+        self.declare_parameter('recovery_lookahead', 3.0)       # 回线预瞄距离 [m]
+        self.declare_parameter('recovery_max_steer_angle', 0.25)# 回线最大前轮转角 [rad]
+        self.declare_parameter('recovery_max_steer_rate', 0.15) # 回线转角变化率 [rad/s]
+        self.declare_parameter('recovery_exit_heading_deg', 10.0)
+        self.declare_parameter('recovery_exit_dist', 0.4)
+        self.declare_parameter('recovery_exit_hold', 1.0)       # 满足退出条件需持续的时间 [s]
+        self.declare_parameter('recovery_timeout', 8.0)         # 回线最长持续时间 [s]
+        self.recovery = False
+        self.recovery_since = None
+        self.recovery_good_since = None
+        self.stationary_since = None
 
         # ---- 订阅 ----
         self.create_subscription(Odometry, '/ins/odom', self.odom_cb, 10)
@@ -127,13 +161,74 @@ class PurePursuitController(Node):
     def _rtk_fixed(self):
         return (not self.require_rtk_fixed) or self.nav_status == 5
 
+    def _reset_engagement_state(self):
+        self.recovery = False
+        self.recovery_since = None
+        self.recovery_good_since = None
+        self.speed_error_sum = 0.0
+        self.last_error = 0.0
+        self.previous_steer_cmd = 0.0
+
+    def _start_engage(self, recovery, alpha):
+        self._reset_engagement_state()
+        self.engaged = True
+        self.recovery = recovery
+        if recovery:
+            self.recovery_since = self.get_clock().now()
+        mode = '低速回线' if recovery else '正常循迹'
+        self.get_logger().info(
+            f'✅ 自动驾驶已启用 ({mode}, 目标点误差{math.degrees(alpha):+.1f}°), PID积分已清零')
+
+    def _target_error(self, lookahead):
+        if self.path is None or len(self.path.poses) < 2:
+            return None, None
+        px, py, yaw = self.pose
+        points = [(ps.pose.position.x, ps.pose.position.y) for ps in self.path.poses]
+        target = select_forward_target(points, px, py, yaw, lookahead)
+        if target is None:
+            return None, None
+        tx, ty = target
+        alpha = wrap_angle(math.atan2(ty - py, tx - px) - yaw)
+        return target, alpha
+
+    def _engage_check(self):
+        """返回 (允许使能, 是否回线, 目标点误差, 横偏, 拒绝原因)。"""
+        if abs(self.cur_speed) > self.get_parameter('engage_stationary_speed').value:
+            self.stationary_since = None
+            return False, False, None, None, '车速未降到0.1m/s以下'
+        if self.stationary_since is None:
+            return False, False, None, None, '静止确认中(需持续0.5s)'
+        stationary = (self.get_clock().now() - self.stationary_since).nanoseconds * 1e-9
+        if stationary < self.get_parameter('engage_stationary_time').value:
+            return False, False, None, None, f'静止确认中({stationary:.1f}/0.5s)'
+
+        route_err, dist = self._align_error()
+        if route_err is None:
+            return False, False, None, None, '无有效路径'
+        if abs(math.degrees(route_err)) >= self.get_parameter('engage_max_heading_deg').value \
+                or dist >= self.get_parameter('engage_max_dist').value:
+            return False, False, None, dist, (
+                f'路线方向/横偏不满足(偏{math.degrees(route_err):+.0f}°/离{dist:.1f}m)')
+
+        _, alpha = self._target_error(self.get_parameter('min_lookahead').value)
+        if alpha is None:
+            return False, False, None, dist, '路径内无车头前向目标点'
+        alpha_deg = math.degrees(alpha)
+        if abs(alpha_deg) > self.get_parameter('recovery_max_heading_deg').value:
+            return False, False, alpha, dist, (
+                f'目标点误差{alpha_deg:+.1f}°超过45°, 请人工对准路线')
+        recovery = abs(alpha_deg) > self.get_parameter('engage_target_heading_deg').value
+        return True, recovery, alpha, dist, ''
+
     def remote_cb(self, msg: Bool):
         """遥控器拨杆: True=遥控档(人工), False=默认档(智驾)"""
         prev = self.remote_manual
         self.remote_manual = msg.data
-        if msg.data and self.engaged:
+        if msg.data:
+            if self.engaged:
+                self.get_logger().warn('⛔ 拨杆切到遥控档, 自动驾驶退出, 人工接管')
             self.engaged = False
-            self.get_logger().warn('⛔ 拨杆切到遥控档, 自动驾驶退出, 人工接管')
+            self._reset_engagement_state()
         if prev and not msg.data:
             # 完成一次 遥控→默认 循环, 解除软件急停抑制
             if self.sw_inhibit:
@@ -144,7 +239,6 @@ class PurePursuitController(Node):
         """/engage 话题: True=启用自动驾驶, False=关闭(并抑制自动使能, 拨杆循环一次解除)"""
         if msg.data and not self.engaged:
             self.sw_inhibit = False
-            # 启用前检查底盘是否允许
             if self.chassis_state is None:
                 self.get_logger().warn('底盘状态未知, 无法启用自动驾驶')
                 return
@@ -154,13 +248,32 @@ class PurePursuitController(Node):
             if not self._rtk_fixed():
                 self.get_logger().warn(f'RTK 未固定 (status={self.nav_status}), 无法启用自动驾驶')
                 return
-            self.engaged = True
-            self.get_logger().info('✅ 自动驾驶已启用')
+            allowed, recovery, alpha, _, reason = self._engage_check()
+            if not allowed:
+                self.get_logger().warn(f'重新使能检查未通过: {reason}')
+                return
+            self._start_engage(recovery, alpha)
         elif not msg.data:
             if self.engaged:
                 self.get_logger().info('⛔ 自动驾驶已退出')
             self.engaged = False
             self.sw_inhibit = True
+            self._reset_engagement_state()
+
+    def _align_error(self):
+        """返回 (航向偏差rad, 离线距离m); 无路径返回 (None, None)。
+        距离按路线段计算，跳过pose[0]=车当前位置，避免把前方路点距离误当横偏。"""
+        if self.path is None or len(self.path.poses) < 2:
+            return None, None
+        px, py, yaw = self.pose
+        pts = [(ps.pose.position.x, ps.pose.position.y) for ps in self.path.poses[1:]]
+        if not pts:
+            return None, None
+        if len(pts) >= 2:
+            route_yaw = math.atan2(pts[1][1] - pts[0][1], pts[1][0] - pts[0][0])
+        else:
+            route_yaw = math.atan2(pts[0][1] - py, pts[0][0] - px)
+        return wrap_angle(route_yaw - yaw), distance_to_route(pts, px, py)
 
     def control_loop(self):
         """主控制循环 50Hz"""
@@ -179,6 +292,14 @@ class PurePursuitController(Node):
             emergency = True
             self.get_logger().error(f'INS 数据中断 {odom_elapsed:.2f}s!', throttle_duration_sec=1)
 
+        # 定位跳变故障: 立即停车并锁存, 必须拨回遥控档人工确认后重新使能
+        if self.engaged and self.nav_status == 7:
+            emergency = True
+            self.sw_inhibit = True
+            self.get_logger().error(
+                '定位跳变故障 (status=7), 急停并锁存, 请切遥控档检查定位!',
+                throttle_duration_sec=1)
+
         # ---- RTK 掉解急停: 行驶中(engaged)非固定解持续超 rtk_lost_timeout ----
         if self.engaged and self.require_rtk_fixed and self.nav_status != 5 \
                 and self._rtk_lost_since is not None:
@@ -193,6 +314,10 @@ class PurePursuitController(Node):
         # 与急停区分: 停障是常规交互(行人经过), 急停只留给定位中断和硬件故障
         if self.stop_flag and self.engaged:
             cmd.steer_angle = 0.0
+            self.previous_steer_cmd = 0.0
+            if self.recovery:
+                self.recovery_since = self.get_clock().now()
+                self.recovery_good_since = None
             cmd.throttle_pct = 0.0
             cmd.brake_pct = 100.0         # 全力刹停 (60%实测刹不住会蠕行 2026-07-26)
             cmd.auto_enable = True
@@ -225,6 +350,7 @@ class PurePursuitController(Node):
 
         if emergency:
             self.engaged = False
+            self._reset_engagement_state()
             cmd.steer_angle = 0.0
             cmd.throttle_pct = 0.0
             cmd.brake_pct = 100.0
@@ -233,23 +359,36 @@ class PurePursuitController(Node):
             self.cmd_pub.publish(cmd)
             return
 
+        if abs(self.cur_speed) <= self.get_parameter('engage_stationary_speed').value:
+            if self.stationary_since is None:
+                self.stationary_since = self.get_clock().now()
+        else:
+            self.stationary_since = None
+
+        allowed, recovery, engage_alpha, engage_dist, engage_reason = (False, False, None, None, '')
+        if not self.engaged:
+            allowed, recovery, engage_alpha, engage_dist, engage_reason = self._engage_check()
+
         # ---- 未启用自动驾驶 → 上电自举序列 ----
         # 底盘联锁: EPB释放需自动模式(实测), 电机就绪需EPB释放, engage需电机就绪
         # 因此未使能时也保持自动模式+N档+零油门, 让EPB自动释放完成就绪
-        # 拨杆自动使能: 默认档 + 安全条件全满足 → 自动进入循迹 (2026-10-30)
-        if (not self.engaged and self.remote_auto_engage
-                and not self.remote_manual and not self.sw_inhibit
-                and self.chassis_state is not None
-                and self.chassis_state.motor_ready
-                and not self.chassis_state.eps_fault
-                and self.chassis_state.ehb_fault_level == 0
-                and odom_elapsed <= self.odom_timeout
-                and self._rtk_fixed()
-                and self.path is not None and len(self.path.poses) >= 2):
-            self.engaged = True
-            self.get_logger().info('✅ 拨杆在默认档, 自动驾驶自动使能')
+        basic_ready = (not self.engaged and self.remote_auto_engage
+                       and not self.remote_manual and not self.sw_inhibit
+                       and self.chassis_state is not None
+                       and self.chassis_state.motor_ready
+                       and not self.chassis_state.eps_fault
+                       and self.chassis_state.ehb_fault_level == 0
+                       and odom_elapsed <= self.odom_timeout
+                       and self._rtk_fixed())
+        if basic_ready and allowed:
+            self._start_engage(recovery, engage_alpha)
+        elif basic_ready and engage_reason:
+            self.get_logger().warn(
+                f'[控制] 重新使能检查未通过: {engage_reason}',
+                throttle_duration_sec=5)
 
         if not self.engaged:
+            self._reset_engagement_state()
             cmd.steer_angle = 0.0
             cmd.throttle_pct = 0.0
             cmd.brake_pct = 0.0
@@ -258,49 +397,126 @@ class PurePursuitController(Node):
             cmd.auto_enable = not self.remote_manual
             cmd.epb_release = True
             self.cmd_pub.publish(cmd)
+            # 未使能心跳 (5s一条): 现场排查"为什么不走"先看这条, 缺哪个条件一目了然
+            reason = []
+            if self.remote_manual:
+                reason.append('拨杆=遥控档')
+            if self.sw_inhibit:
+                reason.append('软件急停抑制(拨杆循环一次解除)')
+            if self.chassis_state is None:
+                reason.append('底盘状态未知')
+            elif not self.chassis_state.motor_ready:
+                reason.append('电机未就绪')
+            if not self._rtk_fixed():
+                reason.append(f'RTK未固定(status={self.nav_status})')
+            if odom_elapsed > self.odom_timeout:
+                reason.append(f'定位中断{odom_elapsed:.1f}s')
+            if self.path is None or len(self.path.poses) < 2:
+                reason.append('无路径')
+            elif engage_reason:
+                reason.append(engage_reason)
+            self.get_logger().info(
+                f'[控制] 未使能: {"; ".join(reason) if reason else "条件满足,等待使能"} '
+                f'v={self.cur_speed:.2f}m/s',
+                throttle_duration_sec=5)
             return
 
         # ---- 正常控制 ----
         if self.path is None or len(self.path.poses) < 2:
             # 没有路径 → 停车
             cmd.steer_angle = 0.0
+            self.previous_steer_cmd = 0.0
             cmd.throttle_pct = 0.0
             cmd.brake_pct = 10.0
             self.cmd_pub.publish(cmd)
             return
 
-        # --- Pure Pursuit 转向 ---
+        # --- Pure Pursuit 转向: 回线参数只在 recovery 状态生效 ---
         wb = self.get_parameter('wheelbase').value
-        ld_base = self.get_parameter('min_lookahead').value
-        ld_gain = self.get_parameter('lookahead_gain').value
-        Ld = ld_base + ld_gain * self.cur_speed   # 前视距离
-
-        # 找 path 上距离车辆 > Ld 的第一个路点
-        target = None
-        for ps in self.path.poses:
-            wx = ps.pose.position.x
-            wy = ps.pose.position.y
-            if math.hypot(wx - px, wy - py) > Ld:
-                target = (wx, wy)
-                break
-
-        if target is None and len(self.path.poses) > 1:
-            # 前视不够远, 取最后一个路点
-            ps = self.path.poses[-1]
-            target = (ps.pose.position.x, ps.pose.position.y)
-
-        if target:
-            tx, ty = target
-            alpha = math.atan2(ty - py, tx - px) - yaw
-            steer = math.atan2(2.0 * wb * math.sin(alpha), Ld)
+        recovery_active = self.recovery
+        if recovery_active:
+            Ld = self.get_parameter('recovery_lookahead').value
+            max_st = self.get_parameter('recovery_max_steer_angle').value
+            max_rate = self.get_parameter('recovery_max_steer_rate').value
+        else:
+            Ld = self.get_parameter('min_lookahead').value \
+                + self.get_parameter('lookahead_gain').value * self.cur_speed
             max_st = self.get_parameter('max_steer_angle').value
-            cmd.steer_angle = max(-max_st, min(max_st, steer))
+            max_rate = self.get_parameter('max_steer_rate').value
+
+        target, alpha = self._target_error(Ld)
+        self._target_xy = target
+        if target is None:
+            self.engaged = False
+            self.sw_inhibit = True
+            self._reset_engagement_state()
+            cmd.steer_angle = 0.0
+            cmd.throttle_pct = 0.0
+            cmd.brake_pct = 100.0
+            cmd.epb_release = False
+            cmd.auto_enable = False
+            self.cmd_pub.publish(cmd)
+            self.get_logger().error(
+                '[控制] 路径内无车头前向目标点, 制动并锁存, 请重新规划或人工接管',
+                throttle_duration_sec=2)
+            return
+
+        self._alpha_deg = math.degrees(alpha)
+        recovery_dist = None
+        if recovery_active:
+            _, recovery_dist = self._align_error()
+            now = self.get_clock().now()
+            elapsed = (now - self.recovery_since).nanoseconds * 1e-9
+            abort_reason = ''
+            if abs(self._alpha_deg) > self.get_parameter('recovery_abort_heading_deg').value:
+                abort_reason = f'目标点误差扩大到{self._alpha_deg:+.1f}°'
+            elif recovery_dist is None or recovery_dist > self.get_parameter('recovery_max_dist').value:
+                abort_reason = f'横偏超过1.5m ({recovery_dist})'
+            elif elapsed > self.get_parameter('recovery_timeout').value:
+                abort_reason = f'回线{elapsed:.1f}s未收敛'
+
+            if abort_reason:
+                self.engaged = False
+                self.sw_inhibit = True
+                self._reset_engagement_state()
+                cmd.steer_angle = 0.0
+                cmd.throttle_pct = 0.0
+                cmd.brake_pct = 100.0
+                cmd.epb_release = False
+                cmd.auto_enable = False
+                self.cmd_pub.publish(cmd)
+                self.get_logger().error(
+                    f'[控制] 低速回线失败: {abort_reason}, 制动并锁存, 请人工接管',
+                    throttle_duration_sec=2)
+                return
+
+            if abs(self._alpha_deg) < self.get_parameter('recovery_exit_heading_deg').value \
+                    and recovery_dist < self.get_parameter('recovery_exit_dist').value:
+                if self.recovery_good_since is None:
+                    self.recovery_good_since = now
+                good_time = (now - self.recovery_good_since).nanoseconds * 1e-9
+                if good_time >= self.get_parameter('recovery_exit_hold').value:
+                    self.recovery = False
+                    self.recovery_since = None
+                    self.recovery_good_since = None
+                    self.speed_error_sum = 0.0
+                    self.last_error = 0.0
+                    self.get_logger().info('[控制] 低速回线完成, 下一周期恢复正常循迹')
+            else:
+                self.recovery_good_since = None
+
+        steer = math.atan2(2.0 * wb * math.sin(alpha), Ld)
+        steer = max(-max_st, min(max_st, steer))
+        cmd.steer_angle = limit_steer_rate(steer, self.previous_steer_cmd, max_rate)
+        self.previous_steer_cmd = cmd.steer_angle
 
         # --- PID 速度控制 ---
         # 目标速度: 优先用 planner 下发的路点速度 (含终点0), 否则默认0.5
         # max_speed 硬上限: 无论路点写多大, 都不超过该值 (2026-10-30 实车限速)
         target_speed = self.target_speed if self.target_speed is not None else 0.5
         target_speed = min(target_speed, self.get_parameter('max_speed').value)
+        if recovery_active:
+            target_speed = min(target_speed, self.get_parameter('recovery_speed').value)
         vel_err = target_speed - self.cur_speed
 
         kp = self.get_parameter('kp_speed').value
@@ -326,12 +542,15 @@ class PurePursuitController(Node):
         cmd.auto_enable = self.engaged
         self.cmd_pub.publish(cmd)
 
-        # 循迹状态周期日志 (2s一条): 现场排查"为什么制动/为什么不走"看这条
+        # 循迹状态周期日志 (2s一条): 现场排查"为什么制动/为什么不走/为什么偏航"看这条
+        recovery_log = f' 横偏={recovery_dist:.2f}m' if recovery_active else ''
         self.get_logger().info(
-            f'[控制] v={self.cur_speed:.2f}m/s 目标={target_speed:.2f} '
+            f'[控制] 模式={"回线" if recovery_active else "循迹"} '
+            f'v={self.cur_speed:.2f}m/s 目标={target_speed:.2f} '
             f'油门={cmd.throttle_pct:.0f}% 制动={cmd.brake_pct:.0f}% '
-            f'转向={cmd.steer_angle:+.3f}rad RTK={self.nav_status} '
-            f'定位延迟={odom_elapsed:.2f}s',
+            f'转向={cmd.steer_angle:+.3f}rad 航向误差={self._alpha_deg:+.1f}° '
+            f'目标点={self._target_xy} 预瞄={Ld:.1f}m{recovery_log} '
+            f'RTK={self.nav_status} 定位延迟={odom_elapsed:.2f}s',
             throttle_duration_sec=2)
 
 

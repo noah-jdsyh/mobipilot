@@ -9,6 +9,7 @@
 前提: 主机网卡已配置 192.168.1.50/24 (雷达 .33/.34 直连/交换机)
 """
 import os
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
@@ -18,6 +19,9 @@ from launch_ros.actions import Node
 
 def generate_launch_description():
     rviz_arg = DeclareLaunchArgument('rviz', default_value='true')
+    livox_cfg = os.path.join(
+        get_package_share_directory('livox_ros_driver2'),
+        'config', 'MID360_config.json')
 
     livox_driver = Node(
         package='livox_ros_driver2',
@@ -29,7 +33,7 @@ def generate_launch_description():
             'data_src': 0,              # 在线模式
             'publish_freq': 10.0,
             'frame_id': 'livox_frame',
-            'user_config_path': '/home/cabr/vb300_ws/src/livox_ros_driver2/config/MID360_config.json',
+            'user_config_path': livox_cfg,
         }],
         output='screen',
     )
@@ -47,13 +51,13 @@ def generate_launch_description():
         package='tf2_ros',
         executable='static_transform_publisher',
         name='tf_base_to_livox_left',
-        arguments=['1.43', '0.675', '0.445', '1.5708', '0', '3.14159', 'base_link', 'livox_left'],
+        arguments=['1.412076', '0.701953', '0.440439', '1.554628', '0.004829', '3.145475', 'base_link', 'livox_left'],
     )
     tf_right = Node(
         package='tf2_ros',
         executable='static_transform_publisher',
         name='tf_base_to_livox_right',
-        arguments=['1.43', '-0.675', '0.445', '-1.5708', '0', '3.14159', 'base_link', 'livox_right'],
+        arguments=['1.399604', '-0.702330', '0.455889', '-1.567000', '-0.024151', '3.146298', 'base_link', 'livox_right'],
     )
 
     # 点云 frame_id 转发 (livox_frame → livox_left/right), 使 rviz 能按 TF 摆正两台倒置雷达

@@ -10,6 +10,31 @@ can_bridge_ros:
     steer_invert: 1.0           # 1.0 正常, -1.0 翻转左右方向
     steer_cmd_msb: true         # true=转向命令按大端发送; 本底盘实测为大端
     debug_can: false
+    remote_cmd_timeout: 0.5     # 远程驾驶桥 /cmd_remote 有效期[s], 有效期内优先于 /cmd
+
+# ---- 远程驾驶桥 (MQTT ⇄ ROS 2) ----
+# 对接平台《通用底盘远程操作接口文档》: cabr/mobipilot/{device_id}/cmd/move + state/location
+remote_drive_node:
+  ros__parameters:
+    broker_host: 222.249.116.234      # test.bicmai.com.cn 的 IP; 车端 4G 走 DNS 解析常超时 6s, 直接用 IP
+    broker_port: 1883
+    device_id: mobipilot001        # 设备ID (平台分配, 主题 cabr/mobipilot/{id}/...)
+    topic_prefix: cabr/mobipilot
+    keepalive: 60
+    cmd_timeout: 0.8            # 无新指令 0.8s → 制动停车的看门狗
+    cmd_hz: 50.0
+    status_hz: 2.0              # 上行 state/vehicle 频率
+    location_hz: 0.5            # 上行 state/location 频率(接口文档: 2s/次)
+    steer_ratio: 24.375         # 方向盘/前轮转角, 与 can_bridge 保持一致
+    max_tire_rad: 0.55          # 前轮转角上限 (32°)
+    max_steer_rate: 1.0         # 转向变化率上限 [rad/s], 防打手
+    max_speed: 1.0              # linear=100 对应车速 [m/s], 遥控限速
+    max_throttle: 50.0          # 遥控最大油门 [%]
+    speed_kp: 8.0               # 速度环 P [%/m/s]
+    speed_kff: 10.0             # 速度环前馈 [%/m/s]
+    brake_kp: 80.0              # 制动 P [%/m/s]
+    gear_shift_speed: 0.2       # 高于该车速禁止换挡/换向 [m/s]
+    auto_cmd_timeout: 0.5       # 检测 control_node 自动驾驶的窗口 [s]
 
 # ---- INS 组合导航驱动 ----
 ins_node:
@@ -38,7 +63,7 @@ grid_perception:
     resolution: 0.1             # 栅格分辨率 [m]
     ground_z_min: -0.2          # 地面滤除下限 (相对 base_link)
     ground_z_max: 0.2           # 地面滤除上限
-    occ_threshold: 2            # 占用栅格阈值 (3→2: 远处行人腿点稀疏, 保证1.5m+可检 2026-07-26)
+    occ_threshold: 1            # 占用栅格阈值 (2→1: 远处行人腿点只有1~2点/格, 2点阈值会整条漏检 2026-12-03)
     # 车身自遮挡过滤盒 (base_link): 盒内点不视为障碍 (实测车身右侧护栏 y=-0.5 会误触发停障)
     body_x_min: -0.35           # 车尾后 0.35 (后悬0.22+余量)
     body_x_max: 1.75            # 车头前 0.2 (前悬1.538+雷达支架+余量)
@@ -46,21 +71,75 @@ grid_perception:
     # 雷达外参 (livox→base_link): base_link=后轴中心地面投影, 车头 +x, 左 +y, 上 +z
     # 安装方式 (2026-07 实测): 左右对称倒置(球罩朝地), M12 出线垂直指向车体中轴线
     #   雷达系约定 (手册坐标定义顶视图): M12 出线方向 = -X, Z 出球罩, 右手系
-    #   位置 (2026-10-30 重测, 法兰中心): 距后轴 1.43m (轴距1.25m → 前轴前 0.18m), 距中轴 ±0.675, 视窗球心离地 0.445 (法兰离地 0.485)
-    #   姿态: 倒置 roll=π; 出线=-X, +X 朝外 (近场车身侧面17.5cm证据+装车确认); 左雷达 Y 朝车头 yaw=+π/2; 右雷达 Y 朝车尾 yaw=-π/2
+    #   位置/姿态 (2026-11-27 lidar-lidar-calib 标定, 数值即雷达测距原点, 已替代 2026-10-30 法兰中心手量值):
+    #     左 .33: x=1.4121 y=0.7020 z=0.4404 (手量 1.43/±0.675/0.445 的偏差来自法兰中心→测距原点)
+    #     右 .34: x=1.3996 y=-0.7023 z=0.4559
+    #     姿态: 倒置 roll≈π, 左雷达 yaw=+1.5546 (89.1°), 右雷达 yaw=-1.6127 (-92.4°), 两侧均带 <1.5° 俯仰
     #   左右归属已由装车确认: 192.168.1.33=左, 192.168.1.34=右
-    lidar_33_x: 1.43            # 左雷达
-    lidar_33_y: 0.675
-    lidar_33_z: 0.445
-    lidar_33_roll: 3.1416
-    lidar_33_pitch: 0.0
-    lidar_33_yaw: 1.5708
-    lidar_34_x: 1.43            # 右雷达
-    lidar_34_y: -0.675
-    lidar_34_z: 0.445
-    lidar_34_roll: 3.1416
-    lidar_34_pitch: 0.0
-    lidar_34_yaw: -1.5708
+    lidar_33_x: 1.412076        # 左雷达
+    lidar_33_y: 0.701953
+    lidar_33_z: 0.440439
+    lidar_33_roll: 3.145475
+    lidar_33_pitch: 0.004829
+    lidar_33_yaw: 1.554628
+    lidar_34_x: 1.399604        # 右雷达
+    lidar_34_y: -0.702330
+    lidar_34_z: 0.455889
+    lidar_34_roll: 3.146298
+    lidar_34_pitch: -0.024151
+    lidar_34_yaw: -1.567000     # 2026-12-09 现场点云对齐修正(+2.6°: -1.612738→-1.567000, 消除与 seyond/lidar_33 的0.6m重影)
+    # 第三路: 图达通 Robin W1G (2026-11-05 并入停障链, 外参与 perception_merge 节一致)
+    # 正装前向高线数, 补 mid360 倒置看不到人体躯干/近场点稀的短板 (行人停障灵敏度)
+    lidar_topic_3: /iv_points
+    lidar_3_x: 1.57
+    lidar_3_y: 0.0
+    lidar_3_z: 0.605
+    lidar_3_roll: 0.0
+    lidar_3_pitch: 0.0
+    lidar_3_yaw: 0.0
+    lidar_3_decimation: 2       # 85万点/帧抽稀到~42万 (4→2, 2026-12-03: 侧向行人3~5m点太少, 提高密度; CPU 约增20%)
+
+# ---- 感知合并 (Autoware 目标层前级: 三路点云→base_link→体素降采样→/perception/input_cloud) ----
+# 外参与 grid_perception 节保持一致, 改雷达位置时两节要同步改
+perception_merge:
+  ros__parameters:
+    topics: ['/livox/lidar_192_168_1_33', '/livox/lidar_192_168_1_34', '/iv_points']
+    lidar_names: ['lidar_33', 'lidar_34', 'seyond']
+    voxel_size: 0.08            # 体素边长 [m] (图达通128万点/秒, 降采样是硬约束)
+    max_range: 40.0
+    out_topic: /perception/input_cloud
+    out_frame: base_link
+    ndt_source: seyond          # NDT 固定触发源 (10Hz)
+    ndt_out_topic: /localization/ndt/input_cloud
+    ndt_fuse_all: true          # true=同步拼入最新双 Mid-360 补全车侧/车后 360° 视野 (设为 false 可退回单图达通)
+    ndt_fuse_max_age: 0.50      # 辅助雷达缓存有效期 [s] (0.25→0.50: 避免 Mid-360 偶发延迟 300ms 闪断)
+    ndt_voxel_size: 0.50        # NDT 独立体素降采样 [m]: 0.50 兼顾速度(~2500-3500点)与高TP区分度(对准~3.5-4.2, 错位<2.5)
+    ndt_body_x_min: -0.35       # 车身自遮挡屏蔽盒 (同 grid_perception)
+    ndt_body_x_max: 1.75
+    ndt_body_y_abs: 0.8
+    lidar_33_x: 1.412076
+    lidar_33_y: 0.701953
+    lidar_33_z: 0.440439
+    lidar_33_roll: 3.145475
+    lidar_33_pitch: 0.004829
+    lidar_33_yaw: 1.554628
+    lidar_34_x: 1.399604
+    lidar_34_y: -0.702330
+    lidar_34_z: 0.455889
+    lidar_34_roll: 3.146298
+    lidar_34_pitch: -0.024151
+    lidar_34_yaw: -1.567000     # 2026-12-09 现场点云对齐修正(+2.6°: -1.612738→-1.567000, 消除与 seyond/lidar_33 的0.6m重影)
+    # 图达通 Robin W1G (2026-11-03 装车): 上盖十字中心(标定原点) 距后轴1.57m, 中轴线上, 离地0.605m
+    # 正装(镜头朝车头/十字朝天); 驱动 config.yaml coordinate_mode=3 已在驱动内转成 前/左/上, 这里旋转全0
+    seyond_x: 1.57
+    seyond_y: 0.0
+    seyond_z: 0.605
+    seyond_roll: 0.0
+    seyond_pitch: 0.0
+    seyond_yaw: 0.0
+    # 图达通 86万点/帧, 目标感知用 0.15m 体素; 放宽至 40m 让远处建筑/树干锁死直道纵向
+    seyond_voxel_size: 0.15
+    seyond_max_range: 40.0
 
 # ---- 路点规划 + 停障 ----
 planner_node:
@@ -71,8 +150,21 @@ planner_node:
     # 注意 origin_lat/lon (ins_nav_node节) 是该路线录制时的原点, 换路线必须一起换
     waypoints_file: /home/nvidia/vb300_ws/src/vb300_nodes/config/waypoints_flowerbed.yaml
     arrive_radius: 0.5          # 路点到达阈值 [m]
-    stop_lookahead: 3.0         # 停障前瞻距离 [m]
-    stop_width: 1.2             # 检测宽度 [m] (±0.6, 避开 ±0.7-0.8 的左侧支架结构)
+    stop_lookahead: 5.0         # 停障前瞻距离 [m] — 从后轴起算! 保险杠在后轴前1.75m:
+                                # 5.0=保险杠前3.25m 制动余量充足; 3.0时实际只剩保险杠前1.25m,
+                                # 1m/s 下滤波0.3s+制动距离就用完, 停到人前10cm (2026-11-05 实车教训)
+    stop_width: 1.2             # 近区(0~2.5m)停车宽度 [m] (±0.6, 避开 ±0.7-0.8 的左侧支架结构)
+    # 宽区预警 (2026-12-03): 侧向来人先在 2.5~前瞻 的宽走廊里被发现 → 只降速, 进近区才停车
+    stop_width_far: 2.0         # 远区检测宽度 [m] (±1.0)
+    stop_far_zone: 2.5          # 远区起始距离 [m] (从后轴起算)
+    stop_creep_speed: 0.4       # 远区有占用时的限速 [m/s]
+    # 制动距离自适应 (2026-12-03): 实际制动有减速过程, 前瞻 =
+    #   max(stop_lookahead, 保险杠 + 反应时间*v + v^2/(2a) + 余量)
+    # 1 m/s 时算得 3.1m < 5.0m, 不改变现有行为; 车速上去后自动加长
+    stop_react_time: 0.5        # 检测+滤波+控制响应 [s]
+    stop_decel: 1.5             # 制动减速度 [m/s^2] (保守估计, 实测后可按 EHB 实际值改)
+    stop_clearance: 0.5         # 停车后与障碍的余量 [m]
+    stale_grid_stop: true       # 栅格 >1s 未更新时按停车处理 (fail-safe)
     loop_mode: true             # 环线模式: 到末点回绕继续跑 (2026-11-01 花坛环线); 跑单程路线时改 false
 
 # ---- 纯跟踪控制 ----
@@ -82,11 +174,12 @@ control_node:
     # 最大前轮转角 [rad]: 机械/协议极限为方向盘±780°÷24.375=32°(0.5585rad)
     # 取 0.55(31.5°, R≈2.05m) 接近用满, 对应最小转弯半径约2m (2026-07-26 实测路线需要)
     max_steer_angle: 0.55
+    max_steer_rate: 0.35          # 转向指令变化率上限 [rad/s]
     max_speed: 1.0              # 最高车速 m/s 硬上限 (2026-11-01 花坛环线 1m/s)
     min_lookahead: 1.0          # 最小前视距离 [m] (1.5→1.0: 弯道贴合更紧, 防切弯 2026-07-26)
     lookahead_gain: 0.5         # 速度增益系数
     kp_speed: 10.0
-    ki_speed: 2.0
+    ki_speed: 4.0               # 2.0→4.0: 低速回线从0起步能 2~3s 爬过底盘 ~10% 油门死区
     kd_speed: 0.0
     # 遥控器拨杆联动 (2026-10-30): true=拨到默认档且条件满足时自动使能循迹, 拨到遥控档立即退出
     # false=恢复旧的纯 /engage 手动使能方式
@@ -95,3 +188,59 @@ control_node:
     # 行驶中掉解超 rtk_lost_timeout 秒 → 急停退出. 调试可设 false 绕过(仅限架空台架!)
     require_rtk_fixed: true
     rtk_lost_timeout: 3.0
+    # 重新使能: 先静止0.5s, 同时检查路线方向和纯跟踪实际目标点误差
+    engage_max_heading_deg: 30.0
+    engage_max_dist: 1.2
+    engage_stationary_speed: 0.1
+    engage_stationary_time: 0.5
+    # 使能/循迹的目标点误差阈值: 超过即进入"低速回线"(Ld 3.0m、转角≤0.25rad、0.3m/s)
+    # 2026-12-03: 30→12。原来 13~30° 会走正常循迹, 而 min_lookahead=1.0m 下
+    # 20° 误差的纯跟踪需求 = atan(2*1.25*sin20°/1.0) ≈ 0.7rad, 被 0.55 限幅 →
+    # 一使能就满舵(实测 16:20–16:22 四次使能均为 -0.55 满右)
+    engage_target_heading_deg: 12.0
+    # 低速回线: 12°<目标点误差<=45°时启用; >45°拒绝使能
+    recovery_max_heading_deg: 45.0
+    recovery_abort_heading_deg: 60.0
+    recovery_max_dist: 1.5
+    recovery_speed: 0.45        # 0.3→0.45: 避免低速回线油门过低顶不破起步死区
+    recovery_lookahead: 3.0
+    recovery_max_steer_angle: 0.25
+    recovery_max_steer_rate: 0.15
+    recovery_exit_heading_deg: 10.0
+    recovery_exit_dist: 0.4
+    recovery_exit_hold: 1.0
+    recovery_timeout: 15.0      # 8.0→15.0: 给起步爬死区 + 低速回线留足时间
+
+# ---- NDT 定位 (2026-11-06, launch use_ndt:=true 时生效; 需 use_perception:=true) ----
+pcd_map_server:
+  ros__parameters:
+    pcd_path: /home/nvidia/vb300_ws/src/vb300_nodes/config/maps/flowerbed_GlobalMap.pcd
+    frame_id: map
+ndt_adapter:
+  ros__parameters:
+    # 地图原点(39.52017600,116.71638970) 相对 路点原点(39.52017350,116.71637820) 的偏移
+    offset_x: 0.99
+    offset_y: 0.28
+    offset_z: 0.46
+    # 初始位姿 (地图系!): 若开启 auto_route_search, 可在路线任意点启动无需停起点
+    initial_x: 0.0
+    initial_y: 0.0
+    initial_yaw_deg: 0.0
+    auto_initial_pose: true
+    waypoints_file: /home/nvidia/vb300_ws/src/vb300_nodes/config/waypoints_flowerbed.yaml
+    auto_route_search: true       # 启动自动沿整条路线搜索最高TP位姿 (支持路线任意点启动)
+    route_search_step: 4.0        # 沿路线候选点间距 [m] (~52点, 全线搜索约 15s)
+    route_search_dwell: 0.30      # 单候选点停留评估时间 [s] (确保每点收到 2~3 帧点云+TP)
+    route_search_fast_tp: 3.3     # 上次停车位/起点首检或扫到该TP立即锁定, 跳过剩余扫描
+    last_pose_file: /home/nvidia/vb300_last_ndt_pose.yaml  # 记住上次收敛位姿, 原地重启秒锁
+    tp_threshold: 2.8             # 与 ndt_scan_matcher 的 TP 收敛阈值一致 (严防直道错位~2.45误锁)
+    tp_bad_hold: 1.0
+    wheelbase: 1.25             # 轴距 [m], ekf 初值与 50Hz 延迟补偿预测用
+    publish_hz: 50.0            # /ins/odom 与 /ins/nav 输出频率 [Hz] (消除 10Hz 阶跃)
+    max_extrap_dt: 0.8          # 延迟补偿外推上限 [s]
+    smooth_tau_pos: 0.12        # 位置残差平滑时间常数 [s], 0=关闭平滑
+    smooth_tau_yaw: 0.15        # 航向残差平滑时间常数 [s], 抑制单帧航向抖动画龙
+    max_pose_jump: 0.55         # 位姿跳变故障阈值余量 [m] (0.35→0.55: 过滤常规收敛修正, 仍拦住真定位飞车)
+    max_yaw_jump_deg: 10.0      # 航向跳变故障阈值余量 [deg], 另按转向运动学放行
+    pose_fault_hold: 2.0        # status=7 故障保持时间, 控制节点锁存至人工接管
+    pose_jump_confirm_frames: 3 # 连续跳变帧数确认(2→3, ~0.3s): 彻底过滤偶发毛刺且坏帧绝不覆写回喂初值

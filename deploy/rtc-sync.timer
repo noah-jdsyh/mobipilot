@@ -1,0 +1,11 @@
+[Unit]
+Description=Retry 4G/RTC time sync after boot and refresh RTC periodically
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=15min
+AccuracySec=10s
+Unit=rtc-sync.service
+
+[Install]
+WantedBy=timers.target

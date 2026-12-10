@@ -1,0 +1,15 @@
+[Unit]
+Description=Sync clock from 4G modem and persist to RTC
+After=ModemManager.service NetworkManager.service
+Wants=ModemManager.service NetworkManager.service
+Before=vb300.service ntripclient.service
+
+[Service]
+Type=oneshot
+Environment=RTC_SYNC_WAIT_SECONDS=60
+ExecStart=/usr/local/sbin/rtc-sync
+TimeoutStartSec=90
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

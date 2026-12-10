@@ -63,6 +63,7 @@ class InsNavNode(Node):
         self.origin_y = None
         self.origin_z = None
         self.status = INSStatus.UNINIT
+        self._last_nav = None   # 最近一次定位快照 (x,y,yaw_deg,speed,numsv,pt), 心跳日志用
 
         self.get_logger().info(
             f'ins_nav_node 启动, 订阅 {self.get_parameter("ins_topic").value} (pbox_node MsgType=1)')
@@ -132,6 +133,7 @@ class InsNavNode(Node):
         nav.numsv = m.numsv
         nav.aligned = True
         self.nav_pub.publish(nav)
+        self._last_nav = (x, y, math.degrees(yaw), nav.speed, m.numsv, pt)
 
         # --- 兼容接口 Odometry (planner/control 现有订阅) ---
         odom = Odometry(header=Header(stamp=now, frame_id='map'),
@@ -173,11 +175,17 @@ class InsNavNode(Node):
 
     def _publish_status(self):
         self.status_pub.publish(UInt8(data=self.status))
-        names = {0:'UNINIT',1:'ALIGNING',2:'SINGLE',3:'DGPS',
-                 4:'FLOAT_RTK',5:'FIXED_RTK',6:'INS_ONLY',7:'FAULT'}
-        self.get_logger().info(
-            f'INS状态: {names.get(self.status, "?")}',
-            throttle_duration_sec=5)
+        sname = self._STATUS_NAMES.get(self.status, '?')
+        if self.status >= INSStatus.SINGLE and self._last_nav is not None:
+            x, y, yaw_d, spd, nsv, pt = self._last_nav
+            self.get_logger().info(
+                f'[定位] {sname} pos=({x:+.2f},{y:+.2f}) 航向={yaw_d:.1f}° '
+                f'v={spd:.2f}m/s 卫星={nsv} pt={pt}',
+                throttle_duration_sec=5)
+        else:
+            self.get_logger().info(
+                f'[定位] INS状态: {sname} (未对准, 定位未发布)',
+                throttle_duration_sec=5)
 
     # ================== 工具 ==================
 

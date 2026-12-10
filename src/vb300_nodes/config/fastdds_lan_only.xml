@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- 限制 FastDDS 只走车辆内网网卡 + 本机, 不让 DDS 走 4G(ppp0) 或其它无关网卡。
+     背景(2026-12-04 实测): 开机时 eno1 曾短暂拿到 192.168.2.123, livox 看门狗的 DDS
+     参与者绑在这个地址上; 地址被收回后套接字仍然保留, 其它节点继续把点云发往
+     192.168.2.123 → 无路由 → 走默认路由 ppp0(4G), 上行被打满 ~1 MB/s,
+     MQTT/远程驾驶链路反复超时。
+     按网卡名白名单(不写死 IP), 换 IP 不受影响; 若车辆内网换网卡, 改下面的 interface。
+     用法: FASTRTPS_DEFAULT_PROFILES_FILE=<本文件> 启动 ROS 栈。 -->
+<dds xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <profiles>
+    <transport_descriptors>
+      <transport_descriptor>
+        <transport_id>shm</transport_id>
+        <type>SHM</type>
+      </transport_descriptor>
+      <transport_descriptor>
+        <transport_id>udp_lan</transport_id>
+        <type>UDPv4</type>
+        <interfaceWhiteList>
+          <interface>enP1p1s0</interface>
+          <interface>lo</interface>
+        </interfaceWhiteList>
+      </transport_descriptor>
+    </transport_descriptors>
+
+    <participant profile_name="lan_only" is_default_profile="true">
+      <rtps>
+        <userTransports>
+          <transport_id>shm</transport_id>
+          <transport_id>udp_lan</transport_id>
+        </userTransports>
+        <useBuiltinTransports>false</useBuiltinTransports>
+      </rtps>
+    </participant>
+  </profiles>
+</dds>

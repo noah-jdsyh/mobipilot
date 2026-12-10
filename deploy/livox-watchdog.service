@@ -1,0 +1,15 @@
+[Unit]
+Description=Livox single-driver point-cloud watchdog
+After=vb300.service
+Wants=vb300.service
+
+[Service]
+Type=simple
+User=nvidia
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/bin/bash -c 'source /opt/ros/humble/setup.bash && source /home/nvidia/vb300_ws/install/setup.bash && exec python3 /usr/local/sbin/livox-watchdog.py'
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

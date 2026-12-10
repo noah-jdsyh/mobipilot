@@ -95,8 +95,13 @@ class CanBridgeRos(Node):
         self.remote_timeout = 0.5        # 0x301 帧 100Hz, 超时 0.5s 判为遥控器离线
         self.remote_pub = self.create_publisher(Bool, '/remote_manual', 10)
 
-        # ---- 订阅 /cmd ----
+        # ---- 订阅 /cmd (自动驾驶) 与 /cmd_remote (远程驾驶) ----
+        self.declare_parameter('remote_cmd_timeout', 0.5)  # 远程指令有效期[s]
+        self.remote_cmd_timeout = self.get_parameter('remote_cmd_timeout').value
+        self.remote_cmd: ChassisCmd = None
+        self.last_remote_cmd_time = None
         self.create_subscription(ChassisCmd, '/cmd', self.cmd_callback, 10)
+        self.create_subscription(ChassisCmd, '/cmd_remote', self.remote_cmd_callback, 10)
 
         # ---- 发送线程 (20ms周期) ----
         self.cmd_timer = self.create_timer(0.02, self.send_cmd)
@@ -113,6 +118,17 @@ class CanBridgeRos(Node):
         self.get_logger().info(
             f'收到 /cmd: steer={msg.steer_angle:.3f}rad thr={msg.throttle_pct:.0f}% gear={msg.gear} auto={msg.auto_enable}',
             throttle_duration_sec=2)   # 50Hz刷屏限流: 每2秒一条, 防止淹没关键日志
+
+    def remote_cmd_callback(self, msg: ChassisCmd):
+        self.remote_cmd = msg
+        self.last_remote_cmd_time = self.get_clock().now()
+
+    def _remote_cmd_fresh(self):
+        """远程桥的 /cmd_remote 是否仍在有效期; 有效则优先于自动驾驶 /cmd。"""
+        if self.remote_cmd is None or self.last_remote_cmd_time is None:
+            return None
+        age = (self.get_clock().now() - self.last_remote_cmd_time).nanoseconds * 1e-9
+        return self.remote_cmd if age <= self.remote_cmd_timeout else None
 
     def _remote_timed_out(self):
         """0x301 拨杆帧超时(遥控器离线/关机) → 失安全"""
@@ -132,6 +148,14 @@ class CanBridgeRos(Node):
         msg = Bool()
         msg.data = self.remote_manual
         self.remote_pub.publish(msg)
+        # 底盘心跳 (2s一条): 测试后回排查"当时底盘处于什么状态"看这条
+        s = self.state
+        self.get_logger().info(
+            f'[底盘] 模式={self.mode} 拨杆={"遥控档" if self.remote_manual else "默认档"} '
+            f'车速={s.speed:.2f}m/s 转角={s.steer_angle:+.3f}rad 制动={s.brake_pressure:.0f}% '
+            f'档={s.gear} 自动={s.auto_active} 电机就绪={s.motor_ready} EPB={s.epb_applied} '
+            f'接管={s.steer_takenover} EPS故障={s.eps_fault} EHB故障={s.ehb_fault_level}',
+            throttle_duration_sec=2)
 
     def publish_mode(self):
         msg = String()
@@ -143,7 +167,12 @@ class CanBridgeRos(Node):
     def _gate_cmd(self):
         """模式状态机: 决定本周期真正下发编码的 ChassisCmd。
         返回 None 表示本周期不走常规编码(ESTOP 已发急停帧 / 尚无 /cmd 可发)。"""
-        elapsed = (self.get_clock().now() - self.last_cmd_time).nanoseconds * 1e-9
+        last_alive = self.last_cmd_time
+        if self.last_remote_cmd_time is not None and \
+                (last_alive is None or self.last_remote_cmd_time > last_alive):
+            last_alive = self.last_remote_cmd_time
+        elapsed = (self.get_clock().now() - last_alive).nanoseconds * 1e-9 \
+            if last_alive is not None else 1e9
 
         # 故障判定: 直接用本节点自己解码的底盘反馈, 不依赖 control_node 存活
         fault = self.state.eps_fault or self.state.ehb_fault_level > 0
@@ -166,6 +195,16 @@ class CanBridgeRos(Node):
             cmd.auto_enable = False   # Auto_Drive_Mod_Sta=0, 底盘不响应智驾指令
             cmd.epb_release = True    # 与原遥控档行为一致(EPB由遥控器自理)
             return cmd
+
+        # 2.5 远程驾驶: /cmd_remote 新鲜时优先于自动驾驶 /cmd
+        #     (远程桥自身已做超时制动、故障制动与让出自动驾驶的判断)
+        remote_cmd = self._remote_cmd_fresh()
+        if remote_cmd is not None:
+            if remote_cmd.auto_enable and remote_cmd.gear != 0:
+                self._set_mode('AUTO')
+            else:
+                self._set_mode('STANDBY')
+            return remote_cmd
 
         if self.cmd is None:
             self._set_mode('STANDBY')

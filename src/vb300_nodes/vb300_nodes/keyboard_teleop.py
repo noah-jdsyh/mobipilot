@@ -139,7 +139,6 @@ class KeyboardTeleop(Node):
                 if select.select([sys.stdin], [], [], 0.1)[0]:
                     key = sys.stdin.read(1).lower()
                     self.handle_key(key)
-                rclpy.spin_once(self, timeout_sec=0.01)
         finally:
             termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old_settings)
 
@@ -153,7 +152,8 @@ def main():
     kb_thread.start()
 
     try:
-        rclpy.spin(node)
+        while node.running and rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.1)
     except KeyboardInterrupt:
         pass
     finally:

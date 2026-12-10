@@ -13,7 +13,7 @@ lidars:
       frame_topic: /iv_points                         #Frame topic
 
       lidar_name: seyond                              #Lidar name
-      lidar_ip: 172.168.1.10                          #Lidar ip
+      lidar_ip: 192.168.1.35                          #Lidar ip (2026-11-03 由172.168.1.10改)
       port: 8010                                      #Lidar port
       udp_port: 8010                                  #Udp port, if < 0, use tcp
       reflectance_mode: true                          #Reflectance mode
@@ -29,7 +29,7 @@ lidars:
       packet_rate: 10000                              #Packet rate
       file_rewind: 0                                  #File rewind
 
-      max_range: 2000.0                               #Max range, unit: m
+      max_range: 50.0                                 #Max range, unit: m (30→50: 保留30~45m远端建筑/树干供NDT锁定直道纵向)
       min_range: 0.4                                  #Min range, unit: m
       name_value_pairs: ''                            #Extra string config
       coordinate_mode: 3                              #Coordinate mode, x/y/z, 0:up/right/forward 3:forward/left/up

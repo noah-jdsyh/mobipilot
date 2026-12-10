@@ -1,5 +1,5 @@
 [Unit]
-Description=VB300 autonomous stack (ros2 launch vb300_nodes vb300.launch.py)
+Description=VB300 autonomous stack (ros2 launch vb300_nodes vb300.launch.py, 定位模式由 /home/nvidia/vb300_mode 决定: rtk|ndt, 用 vb300-mode 命令切换)
 # 差分链路就绪 + 网络就绪后再启动
 After=network-online.target ntripclient.service
 Wants=network-online.target
@@ -7,8 +7,11 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=nvidia
+# 节点日志写到工作区下 (journal 汇总不受影响), 各节点独立文件在 $ROS_LOG_DIR/<运行时间戳>/ 下
+Environment=ROS_LOG_DIR=/home/nvidia/vb300_ws/log
 # launch 内的 CAN 初始化需要免密 sudo (deploy/setup_eaora10.sh 已配置)
-ExecStart=/bin/bash -c 'source /opt/ros/humble/setup.bash && source /home/nvidia/vb300_ws/install/setup.bash && exec ros2 launch vb300_nodes vb300.launch.py'
+# 定位模式: 读 /home/nvidia/vb300_mode (rtk|ndt), 默认 rtk; 用 vb300-mode 命令切换
+ExecStart=/bin/bash -c 'source /opt/ros/humble/setup.bash && source /home/nvidia/vb300_ws/install/setup.bash && if [ "$$(cat /home/nvidia/vb300_mode 2>/dev/null)" = "ndt" ]; then exec ros2 launch vb300_nodes vb300.launch.py use_ndt:=true; else exec ros2 launch vb300_nodes vb300.launch.py; fi'
 Restart=on-failure
 RestartSec=5
 
